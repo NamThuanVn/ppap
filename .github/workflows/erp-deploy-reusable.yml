@@ -1401,6 +1401,28 @@ jobs:
           done
           exit "$fail"
 
+      # The ERP lake bucket's CORS (dashboard origins) and 400-day retention. Terraform provider
+      # v4 has no resource for either, so wrangler sets them. Both `set` commands REPLACE the whole
+      # configuration, so every deploy converges. No `|| true`: a bucket without CORS silently
+      # breaks every dashboard. See docs/engineering/services/analytics/analytics-runbook.md.
+      - name: Configure the ERP lake bucket
+        if: ${{ contains(fromJSON(needs.changes.outputs.workers), 'analytics') }}
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ env.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ env.CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/lake-cors.json" <<'JSON'
+          {"rules":[{"allowed":{"origins":["https://namthuan.org","https://namthuan.co"],"methods":["GET","HEAD"]},"exposeHeaders":["Content-Length","Content-Range","ETag"],"maxAgeSeconds":3600}]}
+          JSON
+          cat > "$RUNNER_TEMP/lake-lifecycle.json" <<'JSON'
+          {"rules":[{"id":"lake-retention-400d","enabled":true,"conditions":{"prefix":""},"deleteObjectsTransition":{"condition":{"type":"Age","maxAge":34560000}}}]}
+          JSON
+          jq -e . "$RUNNER_TEMP/lake-cors.json" >/dev/null
+          jq -e . "$RUNNER_TEMP/lake-lifecycle.json" >/dev/null
+          npx wrangler r2 bucket cors set erp-lake --file "$RUNNER_TEMP/lake-cors.json" --force
+          npx wrangler r2 bucket lifecycle set erp-lake --file "$RUNNER_TEMP/lake-lifecycle.json" --force
+
       # Tier 1.5 — orchestrator/aggregator service-bind to the leaves above.
       - name: Deploy composers (tier 1.5)
         env:
