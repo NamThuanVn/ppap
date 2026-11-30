@@ -61,9 +61,9 @@ on:
           - ios
           - android
       rollout:
-        description: 'Google Play staged-rollout fraction (0.1 = 10 %)'
+        description: 'Google Play staged-rollout fraction; the lane raises anything below 1 to 0.99999 (99.999 %), 1 = completed'
         required: false
-        default: '0.1'
+        default: '0.99999'
       whats_new_vi:
         description: "Store What's new in Vietnamese, up to 500 characters (a release needs it)"
         required: false
