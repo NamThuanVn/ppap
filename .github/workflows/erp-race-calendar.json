@@ -65,6 +65,15 @@
       "inputs": { "target": "staging", "dry_run": "false" }
     },
     {
+      "id": "error-triage",
+      "workflow": "erp-error-triage.yml",
+      "enabled": true,
+      "mode": "slot",
+      "start": "0700",
+      "end": "0900",
+      "inputs": { "dry_run": "false" }
+    },
+    {
       "id": "collision-hotspots",
       "workflow": "erp-hot-files.yml",
       "enabled": true,
