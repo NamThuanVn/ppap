@@ -1,0 +1,304 @@
+name: ERP · Deploy · Rescue
+
+# Fixes a production deploy whose CI gate went red, then lets the release go on.
+#
+# erp-deploy-production.yml dispatches this when its deploy fails. One round:
+#   1. Plan    — scripts/ci/ppap/deploy-rescue.mjs reads the failed deploy's jobs.
+#                Only a CI-GATE failure is rescued (a Terraform/worker failure is
+#                infrastructure, not tests), and never past round MAX_ROUNDS (3).
+#   2. Fix     — a headless session (scripts/agent/run/claude.sh, HUNT mode) reads
+#                the red shard logs, fixes the root cause in tests / e2e / CI only,
+#                and ships it with /ship-pr; the harness owns the PR-CI wait.
+#   3. Scope   — the merged PR must touch nothing but tests / e2e / CI / docs
+#                (deploy-rescue.mjs SCOPE). A product-code fix stays merged but the
+#                release waits for a human: unattended production deploys carry
+#                test changes only (decided 2026-12-02).
+#   4. Staging — deploy the merge commit to staging and wait for it to go green,
+#                which records STAGING_LAST_DEPLOYED_SHA.
+#   5. Release — erp-release.yml, patch, source=staging, with rescue_round, so the
+#                production deploy it starts dispatches round N+1 if it fails too.
+# Every stop is a red run with a plain ::error:: — that is the page for a human.
+#
+# Filename is deliberately NOT erp-ci-*.yml → mirrored to NamThuanVn/ppap only.
+# See docs/engineering/platform/ppap.md § Deploy rescue.
+run-name: "ERP · Deploy rescue · ${{ inputs.tag }} · round ${{ inputs.round }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 'The failed erp-deploy-production.yml run to rescue'
+        required: true
+        type: string
+      tag:
+        description: 'The release tag that deploy carried'
+        required: true
+        type: string
+      round:
+        description: 'Which rescue round this is (1 = first)'
+        required: true
+        default: '1'
+        type: string
+
+permissions:
+  contents: read
+  actions: write
+
+# One rescue at a time, never cancelled halfway: a killed rescue can leave a
+# half-driven PR and a release nobody cut.
+concurrency:
+  group: deploy-rescue
+  cancel-in-progress: false
+
+env:
+  PRIVATE_REPO: NamThuanVn/erp-namthuan
+  FORK_REPO: ${{ vars.AGENT_FORK_REPO }}
+
+jobs:
+  rescue:
+    name: Rescue round ${{ inputs.round }}
+    runs-on: ubuntu-latest
+    # Session + its PR's CI (WAIT_CI_TOTAL_S below) + a staging deploy.
+    timeout-minutes: 300
+    env:
+      ROUND: ${{ inputs.round }}
+      TAG: ${{ inputs.tag }}
+      DEPLOY_RUN: ${{ inputs.run_id }}
+    steps:
+      # Same inlined pool resolution as the other agent workflows (canonical copy
+      # is scripts/ci/ppap/pat-pool.sh — keep them in step). It cannot call that
+      # script here either: the checkout below needs a token first.
+      - name: Resolve PAT from pool
+        env:
+          PAT_POOL: ${{ secrets.PAT_TOKEN_POOL }}
+          AUTH_MODE: ${{ vars.FLEET_AUTH_MODE }}
+          APP_ID: ${{ secrets.FLEET_APP_ID }}
+          APP_KEY: ${{ secrets.FLEET_APP_PRIVATE_KEY }}
+          # A batch job's PAT budgets from its coordinator (scripts/ci/ppap/fleet-token.sh hint); empty otherwise.
+          FLEET_PAT_HINT: ${{ github.event.client_payload.ctx.pat_hint }}
+        run: |
+          set -uo pipefail
+          if [ "${AUTH_MODE:-pat}" = app ]; then
+            # GitHub App mode (docs/engineering/platform/ppap-github-app.md): one App
+            # installed on every fleet org instead of the pooled user PATs. Mint the
+            # NamThuanVn installation's token here (the checkout needs it), then fetch
+            # scripts/ci/ppap/fleet-token.sh from main and let it install the `gh`
+            # wrapper + git helper that hand every later call its own org's token.
+            D="$RUNNER_TEMP/fleet-app"; mkdir -p "$D/tokens"; chmod 700 "$D" "$D/tokens"
+            B64() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+            KEY=$(mktemp); chmod 600 "$KEY"; printf '%s\n' "$APP_KEY" > "$KEY"; NOW=$(date +%s)
+            JWT="$(printf '{"alg":"RS256","typ":"JWT"}' | B64).$(printf '{"iat":%d,"exp":%d,"iss":"%s"}' $((NOW-60)) $((NOW+540)) "$APP_ID" | B64)"
+            JWT="$JWT.$(printf '%s' "$JWT" | openssl dgst -sha256 -sign "$KEY" | B64)"; rm -f "$KEY"
+            ID=$(curl -sf -m 20 -H "Authorization: Bearer $JWT" https://api.github.com/orgs/NamThuanVn/installation | jq -r '.id // empty')
+            TOK=$(curl -sf -m 20 -X POST -H "Authorization: Bearer $JWT" "https://api.github.com/app/installations/${ID:-0}/access_tokens")
+            BEST=$(printf '%s' "$TOK" | jq -r '.token // empty'); EXP=$(printf '%s' "$TOK" | jq -r '.expires_at // empty | fromdateiso8601')
+            [ -n "$BEST" ] || { echo "::error::FLEET_AUTH_MODE=app but no App token for NamThuanVn — check FLEET_APP_ID / FLEET_APP_PRIVATE_KEY on this repo and that the App is installed (ppap-github-app.md)"; exit 1; }
+            echo "::add-mask::$BEST"
+            printf '%s %s\n' "$EXP" "$BEST" > "$D/tokens/NamThuanVn"
+            # raw.githubusercontent.com costs no REST quota; the contents API costs one NT call per job
+            # (about 80 jobs per PR). The contents API stays as the fallback.
+            curl -sf -m 20 -H "Authorization: Bearer $BEST" -o "$D/fleet-token.sh" \
+              'https://raw.githubusercontent.com/NamThuanVn/erp-namthuan/main/scripts/ci/ppap/fleet-token.sh' \
+              || curl -sf -m 20 -H "Authorization: Bearer $BEST" -H 'Accept: application/vnd.github.raw' -o "$D/fleet-token.sh" \
+              'https://api.github.com/repos/NamThuanVn/erp-namthuan/contents/scripts/ci/ppap/fleet-token.sh?ref=main' \
+              || { echo "::error::could not fetch scripts/ci/ppap/fleet-token.sh from main"; exit 1; }
+            FLEET_APP_ID="$APP_ID" FLEET_APP_KEY="$APP_KEY" FLEET_APP_DIR="$D" bash "$D/fleet-token.sh" setup || exit 1
+            # actions/checkout spends one GET /repos/{owner}/{repo}/hash-algorithm per checkout of a
+            # branch, on the token it is given. A checkout that persists no credentials only reads,
+            # so it takes a pooled PAT (CHECKOUT_PAT) for that call; git writes stay on the App.
+            CO=$(FLEET_APP_DIR="$D" "$D/bin/fleet-token" spill NamThuanVn api repos/NamThuanVn/erp-namthuan/hash-algorithm 2>/dev/null) || CO=''
+            if [ -n "$CO" ]; then echo "::add-mask::$CO"; echo "CHECKOUT_PAT=$CO" >> "$GITHUB_ENV"; fi
+            LOGIN='namthuan-erp-fleet[bot]'
+            { echo "GH_TOKEN=$BEST"; echo "RESOLVED_PAT=$BEST"; echo "RESOLVED_PAT_LOGIN=$LOGIN"; echo "FLEET_AUTH_MODE=app"; } >> "$GITHUB_ENV"
+            echo "GitHub App -> @$LOGIN"
+          else
+            POOL=$(printf '%s\n' "${PAT_POOL:-}" | tr ',' '\n' | tr -d '[:blank:]' | grep -v '^$')
+            # Shuffle before the scan so EQUAL budgets tie-break evenly. The `-gt` below
+            # keeps the FIRST token on a tie, and a rested pool is ALL ties — every
+            # account reads 5000 — so one account served every job while the rest idled,
+            # which is the concentration the pool exists to prevent. Jobs shuffle
+            # independently, so a fan-out spreads instead of stampeding onto one token.
+            POOL=$(printf '%s\n' "$POOL" | while IFS= read -r T; do printf '%s\t%s\n' "$RANDOM" "$T"; done | sort -n | cut -f2-)
+            # The budget comes from the X-RateLimit headers of a REAL call (GET /user, which
+            # also names the account), never from /rate_limit: for these accounts that
+            # endpoint reports 0 used while real calls show hundreds (2026-10-08, it2nt:
+            # /rate_limit 0 vs /user 916), so every job saw a 5000-each tie and piled onto
+            # one account until GitHub refused it. Stop at the first account with GOOD calls
+            # left — still about one call per job, and the login comes with it.
+            GOOD=1500; BEST=''; BEST_REM=-1; LOGIN=''; BODY=$(mktemp)
+            while IFS= read -r T; do
+              [ -n "$T" ] || continue
+              echo "::add-mask::$T"
+              H=$(curl -s -m 15 -D - -o "$BODY" -H "Authorization: Bearer $T" https://api.github.com/user) || continue
+              R=$(printf '%s\n' "$H" | tr -d '\r' | awk -F': ' 'tolower($1)=="x-ratelimit-remaining"{print $2}' | tail -n1)
+              case "$R" in ''|*[!0-9]*) continue ;; esac
+              L=$(jq -r '.login // empty' "$BODY" 2>/dev/null)
+              [ -n "$L" ] || continue
+              if [ "$R" -gt "$BEST_REM" ]; then BEST="$T"; BEST_REM="$R"; LOGIN="$L"; fi
+              [ "$R" -ge "$GOOD" ] && break
+            done <<< "$POOL"
+            rm -f "$BODY"
+            [ -n "$BEST" ] || { echo "::error::PAT_TOKEN_POOL is unset/empty on this repo, or every token in it was unreachable — see docs/engineering/platform/ppap-secrets.md § PAT_TOKEN_POOL"; exit 1; }
+            { echo "GH_TOKEN=$BEST"; echo "RESOLVED_PAT=$BEST"; echo "RESOLVED_PAT_LOGIN=$LOGIN"; } >> "$GITHUB_ENV"
+            echo "PAT pool -> @$LOGIN ($BEST_REM core remaining)"
+            if [ "$BEST_REM" -lt 500 ]; then
+              echo "::warning::best pooled PAT has only $BEST_REM core calls left — add another account to PAT_TOKEN_POOL"
+            fi
+          fi
+          exit 0
+
+      # UPSTREAM checkout — the freshest main, which is what the fix must apply
+      # to. The fork stays the push target, as it is for a solve lane.
+      - name: Checkout upstream (freshest main)
+        uses: actions/checkout@v7
+        with:
+          repository: NamThuanVn/erp-namthuan
+          ref: main
+          token: ${{ env.CHECKOUT_PAT || env.RESOLVED_PAT }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Plan
+        id: plan
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/rescue"
+          node scripts/ci/ppap/deploy-rescue.mjs plan --repo "$GITHUB_REPOSITORY" --run "$DEPLOY_RUN" \
+            --round "$ROUND" --tag "$TAG" --out "$RUNNER_TEMP/rescue/brief.md"
+
+      - name: Stop — not a deploy a session can fix
+        if: steps.plan.outputs.rescue != 'true'
+        env:
+          REASON: ${{ steps.plan.outputs.reason }}
+        run: |
+          echo "::error::production deploy ${TAG} (run ${DEPLOY_RUN}) needs a human: ${REASON}"
+          exit 1
+
+      - name: Branch + fork layout + identity
+        env:
+          GH_TOKEN: ${{ env.RESOLVED_PAT }}
+        run: |
+          set -euo pipefail
+          [ -n "${FORK_REPO:-}" ] || { echo "::error::AGENT_FORK_REPO is unset on this repo — the session has nowhere to push"; exit 1; }
+          BRANCH="fix/deploy-rescue-${TAG}-r${ROUND}-${GITHUB_RUN_ID}"
+          if [ "$(printf '%s' "$FORK_REPO" | tr '[:upper:]' '[:lower:]')" = 'namthuanvn/erp-namthuan' ]; then
+            BRANCH="agent/${BRANCH}"
+          fi
+          git remote rename origin upstream
+          git remote add origin "https://github.com/${FORK_REPO}.git"
+          bash scripts/ci/ppap/sync-fork-main.sh "$FORK_REPO"
+          gh auth setup-git
+          gh repo set-default "$FORK_REPO"
+          if [ "${FLEET_AUTH_MODE:-}" = app ]; then
+            LOGIN='namthuan-erp-fleet[bot]'
+            git config user.name "$LOGIN"
+            git config user.email "339910599+${LOGIN}@users.noreply.github.com"
+          else
+            LOGIN=$(gh api user --jq .login)
+            git config user.name "$LOGIN"
+            git config user.email "${LOGIN}@users.noreply.github.com"
+          fi
+          git checkout -b "$BRANCH"
+          { echo "BRANCH=$BRANCH"; echo "FLEET_LOGIN=$LOGIN"; echo "RUN_STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)"; } >> "$GITHUB_ENV"
+          echo "✓ shipping from $BRANCH via $FORK_REPO as @$LOGIN"
+
+      - uses: ./.github/actions/install
+
+      - name: Install Claude Code CLI
+        run: |
+          set -euo pipefail
+          bash scripts/agent/run/install-claude.sh latest
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/claude" --version
+
+      # The ambulance's model rule: the stored setting, escalating to opus from
+      # round 2 — the same approach already failed once.
+      - name: Resolve model
+        env:
+          AGENT_DRIVERS: ${{ vars.AGENT_DRIVERS }}
+          ATTEMPT: ${{ inputs.round }}
+        run: |
+          set -euo pipefail
+          echo "CLAUDE_MODEL=$(scripts/ci/ppap/resolve-model.sh ambulance)" >> "$GITHUB_ENV"
+
+      # HUNT mode: run the brief, ship from $BRANCH, and let the harness wait the
+      # PR's CI out. Two hours of CI wait, not hunt's one: a production gate's e2e
+      # alone is ~25 min, and a rescue cannot hand off to a next run.
+      - name: Fix the gate and ship the PR
+        id: fixer
+        continue-on-error: true
+        env:
+          CLAUDE_CODE_OAUTH_TOKENS: ${{ secrets.CLAUDE_CODE_OAUTH_TOKENS }}
+          ERP_HUB_CLIENT_ID_STAGING: ${{ secrets.ERP_HUB_CLIENT_ID_STAGING }}
+          ERP_HUB_CLIENT_SECRET_STAGING: ${{ secrets.ERP_HUB_CLIENT_SECRET_STAGING }}
+          ERP_HUB_CLIENT_ID_PRODUCTION: ${{ secrets.ERP_HUB_CLIENT_ID_PRODUCTION }}
+          ERP_HUB_CLIENT_SECRET_PRODUCTION: ${{ secrets.ERP_HUB_CLIENT_SECRET_PRODUCTION }}
+          GH_TOKEN: ${{ env.RESOLVED_PAT }}
+          HUNT_BRIEF: ${{ runner.temp }}/rescue/brief.md
+          HUNT_BRANCH: ${{ env.BRANCH }}
+          AGENT_STATE_DIR: ${{ runner.temp }}
+          WAIT_CI_TOTAL_S: '7200'
+        run: exec bash scripts/agent/run/claude.sh
+
+      - name: Arm the side PRs the session opened
+        if: always()
+        env:
+          GH_TOKEN: ${{ env.RESOLVED_PAT }}
+        run: node scripts/ci/ppap/arm-side-prs.mjs --exclude "$BRANCH"
+
+      - name: Require the fix merged
+        id: merged
+        env:
+          GH_TOKEN: ${{ env.RESOLVED_PAT }}
+        run: |
+          set -uo pipefail
+          FORK_OWNER="${FORK_REPO%%/*}"
+          read -r PR SHA < <(gh api "repos/${PRIVATE_REPO}/pulls?state=all&head=${FORK_OWNER}:${BRANCH}&per_page=5" \
+            --jq '.[0] | "\(.number // "") \(.merge_commit_sha // "")"' 2>/dev/null || echo "")
+          MERGED=$(gh api "repos/${PRIVATE_REPO}/pulls/${PR:-0}" --jq '.merged' 2>/dev/null || echo false)
+          if [ -z "${PR:-}" ] || [ "$MERGED" != true ]; then
+            echo "::error::no merged fix for ${TAG} (PR: ${PR:-none}) — the session judged it product code, or could not get its PR green. Its transcript is in the run log; the deploy needs a human."
+            exit 1
+          fi
+          { echo "pr=$PR"; echo "sha=$SHA"; } >> "$GITHUB_OUTPUT"
+          echo "✓ PR #$PR merged as $SHA"
+
+      - name: Scope
+        id: scope
+        env:
+          GH_TOKEN: ${{ env.RESOLVED_PAT }}
+        run: node scripts/ci/ppap/deploy-rescue.mjs scope --pr "${{ steps.merged.outputs.pr }}"
+
+      - name: Stop — the fix touched product code
+        if: steps.scope.outputs.in_scope != 'true'
+        run: |
+          echo "::error::PR #${{ steps.merged.outputs.pr }} fixed the gate but touched product code (listed above). It is merged; releasing it to production needs a human."
+          exit 1
+
+      # GITHUB_TOKEN may dispatch this repo's own workflows (permissions: actions: write).
+      - name: Deploy staging from the fix and wait
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.merged.outputs.sha }}
+        run: |
+          set -euo pipefail
+          URL=$(gh workflow run erp-deploy-staging.yml -R "$GITHUB_REPOSITORY" -f ref="$SHA" -f triggered_by=deploy-rescue 2>&1 | grep -o 'https://[^ ]*/actions/runs/[0-9]*' | tail -n1)
+          RUN=${URL##*/}
+          [ -n "$RUN" ] || { echo "::error::could not dispatch the staging deploy"; exit 1; }
+          echo "· staging deploy $URL"
+          for _ in $(seq 1 90); do
+            STATE=$(gh run view "$RUN" -R "$GITHUB_REPOSITORY" --json status,conclusion --jq '"\(.status) \(.conclusion)"')
+            case "$STATE" in completed*) break ;; esac
+            sleep 60
+          done
+          [ "$STATE" = "completed success" ] || { echo "::error::staging deploy of $SHA ended '$STATE' — not releasing ($URL)"; exit 1; }
+          echo "✓ staging is on $SHA"
+
+      - name: Release from staging
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh workflow run erp-release.yml -R "$GITHUB_REPOSITORY" -f bump_type=patch -f source=staging \
+            -f confirm=PRODUCTION -f triggered_by=deploy-rescue -f rescue_round="$ROUND"
+          echo "::notice::rescue round $ROUND: fix PR #${{ steps.merged.outputs.pr }} is on staging; a patch release from staging is cutting and will deploy production"

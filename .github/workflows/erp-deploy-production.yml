@@ -84,3 +84,27 @@ jobs:
       ERP_HUB_CLIENT_SECRET_STAGING: ${{ secrets.ERP_HUB_CLIENT_SECRET_STAGING }}
       ERP_HUB_CLIENT_ID_PRODUCTION: ${{ secrets.ERP_HUB_CLIENT_ID_PRODUCTION }}
       ERP_HUB_CLIENT_SECRET_PRODUCTION: ${{ secrets.ERP_HUB_CLIENT_SECRET_PRODUCTION }}
+
+  # A red deploy starts erp-deploy-rescue.yml, which decides whether it is a CI-gate
+  # failure a session may fix (tests / e2e / CI only, at most 3 rounds), fixes it,
+  # deploys staging and cuts the next release. Everything else stops there as a red
+  # run for a human. The round travels in the release's payload: a release the
+  # rescue cut carries its round, so its own failure dispatches the next one.
+  rescue:
+    needs: [deploy]
+    if: ${{ !cancelled() && needs.deploy.result == 'failure' }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Dispatch the deploy rescue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.client_payload.tag || inputs.tag }}
+          PREV: ${{ github.event.client_payload.rescue_round }}
+        run: |
+          set -euo pipefail
+          ROUND=$(( ${PREV:-0} + 1 ))
+          gh workflow run erp-deploy-rescue.yml -R "$GITHUB_REPOSITORY" \
+            -f run_id="$GITHUB_RUN_ID" -f tag="$TAG" -f round="$ROUND"
+          echo "::notice::deploy of $TAG failed — dispatched deploy rescue round $ROUND"
