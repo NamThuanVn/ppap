@@ -510,6 +510,25 @@ jobs:
             [ -n "$p" ] || return 0
             kill -TERM -- -"$p" 2>/dev/null || true; sleep 2; kill -KILL -- -"$p" 2>/dev/null || true
           }
+          # Whole spec files packed by measured duration (scripts/ci/e2e/shard-files.mjs):
+          # `--shard=i/N` cuts the test list by COUNT in file order, so a slow spec family
+          # lands in one shard and outruns its globalTimeout. A ref that predates the
+          # script, or a plan that errors, keeps `--shard` — a planning bug must not turn
+          # every shard of every run red.
+          SELECT="--shard=$SHARD/$TOTAL $E2E_TARGETS"
+          if [ -f scripts/ci/e2e/shard-files.mjs ]; then
+            # shellcheck disable=SC2086  # E2E_TARGETS is an intentional path list
+            if FILES="$(node scripts/ci/e2e/shard-files.mjs plan --shard "$SHARD" --total "$TOTAL" $E2E_TARGETS | tr '\n' ' ')"; then
+              if [ -z "${FILES// /}" ]; then
+                echo "::notice::shard $SHARD/$TOTAL has no spec files — the split has fewer files than shards"
+                exit 0
+              fi
+              SELECT="$FILES"
+              echo "shard $SHARD/$TOTAL runs $(wc -w <<<"$FILES") spec files, packed by duration"
+            else
+              echo "::warning::shard-files.mjs could not plan shard $SHARD/$TOTAL — falling back to --shard"
+            fi
+          fi
           attempt() {
             bash scripts/ci/e2e/ci-boot.sh || return 70
             # `line,json`, and ON THE COMMAND LINE rather than in
@@ -520,10 +539,10 @@ jobs:
             # notice. It also belongs here on the merits: only CI consumes the
             # json report, and a local run should not litter the tree with one.
             # `line` stays first so the job log reads exactly as it did.
-            # shellcheck disable=SC2086  # E2E_TARGETS is an intentional path list
+            # shellcheck disable=SC2086  # SELECT is an intentional word list
             PLAYWRIGHT_BASE_URL="http://localhost:$(cat .wrangler/e2e-port)" \
             PLAYWRIGHT_JSON_OUTPUT_NAME=test-results/results.json \
-              pnpm exec playwright test --reporter=line,json --shard="$SHARD/$TOTAL" $E2E_TARGETS
+              pnpm exec playwright test --reporter=line,json $SELECT
           }
           rc=0
           attempt || rc=$?
