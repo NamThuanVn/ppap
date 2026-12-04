@@ -9,16 +9,18 @@ name: ERP · Mobile · Release to the stores
 #      it, so each store gets what testers tested (scripts/ci/native/release.mjs source);
 #      backend first: refuse unless PRODUCTION_LAST_DEPLOYED_SHA contains it (guard), or
 #      warn when the dialog opted in (allow_backend_behind); the next marketing version, a
-#      bump over apps/mobile/VERSION / the highest mobile-vX.Y.Z tag (version).
+#      bump over apps/mobile/VERSION / the highest mobile-vX.Y.Z tag (version); for a release
+#      with `version`, the build that version's tag recorded (release.mjs pick).
 #   2. ios / android — build: that commit with VERSION set to the new version, signed and
 #      uploaded by `beta variant:prod` (TestFlight, Play internal testing of the production
 #      app). release: `ios release` submits the newest production TestFlight build for
 #      review and `android release rollout:<r>` sends the newest production internal-testing
 #      build to Play production (staged; a draft release while the Play app is still a
-#      draft), both with the typed What's new (whats_new_vi / whats_new_en).
+#      draft) or, with `version`, that version (iOS `version:X.Y.Z`, Android the version code
+#      its tag recorded), both with the typed What's new (whats_new_vi / whats_new_en).
 #   3. tag (a build) — only once every chosen platform uploaded: the release commit (the shipped
 #      commit + the VERSION bump) is tagged mobile-vX.Y.Z, so the tag holds exactly what
-#      was built, and a failed build leaves no tag and the same version for a re-run. The
+#      was built (its message records the platforms built and the Android version code), and a failed build leaves no tag and the same version for a re-run. The
 #      same commit goes to main as an auto-merge PR, so main's VERSION stays the version
 #      last released (the web release tags without committing; a native build carries its
 #      version inside the binary, so VERSION must say it).
@@ -60,6 +62,10 @@ on:
           - both
           - ios
           - android
+      version:
+        description: 'Store release only: the production version to send (X.Y.Z, read from its mobile-vX.Y.Z tag); empty = the newest build'
+        required: false
+        default: ''
       rollout:
         description: 'Google Play staged-rollout fraction; the lane raises anything below 1 to 0.99999 (99.999 %), 1 = completed'
         required: false
@@ -107,6 +113,7 @@ jobs:
       sha: ${{ steps.src.outputs.sha }}
       next: ${{ steps.ver.outputs.next }}
       tag: ${{ steps.ver.outputs.tag }}
+      android_code: ${{ steps.pick.outputs.android_code }}
     steps:
       - name: Guard — confirm tripwire
         env:
@@ -213,7 +220,7 @@ jobs:
           exit 0
 
       - uses: actions/checkout@v7
-        if: inputs.mode != 'release'
+        if: inputs.mode != 'release' || inputs.version != ''
         with:
           repository: ${{ env.PRIVATE_REPO }}
           token: ${{ env.CHECKOUT_PAT || env.RESOLVED_PAT }}
@@ -222,7 +229,7 @@ jobs:
           persist-credentials: false
 
       - uses: actions/setup-node@v7
-        if: inputs.mode != 'release'
+        if: inputs.mode != 'release' || inputs.version != ''
         with:
           node-version: '22'
 
@@ -250,6 +257,15 @@ jobs:
           BUMP: ${{ inputs.bump }}
           SHA: ${{ steps.src.outputs.sha }}
         run: node scripts/ci/native/release.mjs version "$BUMP" "$SHA"
+
+      - name: Resolve the store version
+        id: pick
+        if: inputs.version != ''
+        env:
+          MODE: ${{ inputs.mode }}
+          PLATFORMS: ${{ inputs.platforms }}
+          VERSION: ${{ inputs.version }}
+        run: node scripts/ci/native/release.mjs pick "$MODE" "$PLATFORMS" "$VERSION"
 
   ios:
     name: iOS → TestFlight · App Store review
@@ -381,14 +397,15 @@ jobs:
         working-directory: apps/mobile
         run: bundle exec fastlane ios beta variant:prod
 
-      # A build-and-release names the version it just uploaded, so deliver waits for that build.
+      # A release names the version a build-and-release just uploaded, or the one the dialog picked,
+      # so deliver waits for that version's build.
       - name: fastlane ios release (submit for review)
         if: inputs.mode != 'build'
         working-directory: apps/mobile
         env:
           NT_WHATS_NEW_VI: ${{ inputs.whats_new_vi }}
           NT_WHATS_NEW_EN: ${{ inputs.whats_new_en }}
-          NEXT: ${{ needs.prepare.outputs.next }}
+          NEXT: ${{ needs.prepare.outputs.next || inputs.version }}
         run: bundle exec fastlane ios release ${NEXT:+"version:$NEXT"}
 
       - name: Delete the decrypted credentials
@@ -402,6 +419,8 @@ jobs:
     runs-on: ubuntu-latest
     environment: mobile-production
     timeout-minutes: 60
+    outputs:
+      version_code: ${{ steps.beta.outputs.version_code }}
     steps:
       - name: Resolve PAT from pool
         env:
@@ -516,6 +535,7 @@ jobs:
         run: bash scripts/ci/native/unlock-secrets.sh android prod
 
       - name: fastlane android beta variant:prod (build → Play internal)
+        id: beta
         if: inputs.mode != 'release'
         working-directory: apps/mobile
         run: bundle exec fastlane android beta variant:prod
@@ -527,7 +547,8 @@ jobs:
           NT_WHATS_NEW_VI: ${{ inputs.whats_new_vi }}
           NT_WHATS_NEW_EN: ${{ inputs.whats_new_en }}
           ROLLOUT: ${{ inputs.rollout }}
-        run: bundle exec fastlane android release "rollout:$ROLLOUT"
+          CODE: ${{ needs.prepare.outputs.android_code }}
+        run: bundle exec fastlane android release "rollout:$ROLLOUT" ${CODE:+"version_code:$CODE"}
 
       - name: Delete the decrypted credentials
         if: always()
@@ -632,13 +653,19 @@ jobs:
           SHA: ${{ needs.prepare.outputs.sha }}
           NEXT: ${{ needs.prepare.outputs.next }}
           TAG: ${{ needs.prepare.outputs.tag }}
+          PLATFORMS: ${{ inputs.platforms }}
+          ANDROID_CODE: ${{ needs.android.outputs.version_code }}
         run: |
           set -euo pipefail
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           printf '%s\n' "$NEXT" > apps/mobile/VERSION
           git commit -q -m "chore(mobile): release $TAG" -- apps/mobile/VERSION
-          git tag -a "$TAG" -m "Mobile release $TAG"
+          # What this build made, read back by a Store release that names this version (release.mjs pick).
+          NOTE="platforms: $PLATFORMS"
+          [ -z "$ANDROID_CODE" ] || NOTE="$NOTE
+          android-version-code: $ANDROID_CODE"
+          git tag -a "$TAG" -m "Mobile release $TAG" -m "$NOTE"
           # Both or neither, so a failed push leaves nothing that blocks a re-run.
           git push --atomic origin "refs/tags/$TAG" "HEAD:refs/heads/mobile-release/$TAG"
           echo "✓ $TAG = $(git rev-parse HEAD) (VERSION $NEXT on $SHA)"
