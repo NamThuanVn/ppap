@@ -1401,7 +1401,16 @@ jobs:
           PR_OPENED=false
           if [ -n "${BRANCH:-}" ]; then
             FORK_OWNER="${FORK_REPO%%/*}"
-            COUNT=$(gh api "repos/NamThuanVn/erp-namthuan/pulls?state=all&head=${FORK_OWNER}:${BRANCH}&per_page=1" --jq 'length' 2>/dev/null || echo 0)
+            # A failed call is not "no PR": retry it, and say so if it never
+            # answers. Run 47734575018's one silent miss raised a hold over a
+            # plain timeout on an open PR.
+            COUNT=''
+            for _ in 1 2 3; do
+              COUNT=$(gh api "repos/NamThuanVn/erp-namthuan/pulls?state=all&head=${FORK_OWNER}:${BRANCH}&per_page=1" --jq 'length') && break
+              COUNT=''
+              sleep 5
+            done
+            [ -n "$COUNT" ] || echo "::warning::could not look up the PR for ${BRANCH} — reading it as not opened"
             [ "${COUNT:-0}" -gt 0 ] && PR_OPENED=true
           fi
           node scripts/agent/board/recover/black-flag.mjs raise \
