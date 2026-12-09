@@ -139,6 +139,7 @@ jobs:
           ref: main
           token: ${{ env.CHECKOUT_PAT || env.RESOLVED_PAT }}
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Install Claude Code CLI
         env:
