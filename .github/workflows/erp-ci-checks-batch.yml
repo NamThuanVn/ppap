@@ -316,6 +316,14 @@ jobs:
           terraform_version: '1.9.0'
           terraform_wrapper: false
 
+      # The provider mirror scripts/gate/ci/terraform.sh reads instead of the registry:
+      # one download per lock change, so a registry timeout cannot redden the gate.
+      - uses: actions/cache@v6
+        if: ${{ matrix.unit.suite == 'gates' }}
+        with:
+          path: ~/.terraform.d/provider-mirror
+          key: terraform-providers-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('terraform/.terraform.lock.hcl') }}
+
       # `bash ./scripts/…`, not `bash scripts/…`, on purpose: failure-digest.mjs
       # names a gate from the `Run bash scripts/<gate>` group line, and this
       # step's own group must not read as a gate called `run`. The runner opens

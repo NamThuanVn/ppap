@@ -1720,6 +1720,13 @@ jobs:
           terraform_version: '1.9.0'
           terraform_wrapper: false
 
+      # The provider mirror scripts/gate/ci/terraform.sh reads instead of the registry:
+      # one download per lock change, so a registry timeout cannot redden the gate.
+      - uses: actions/cache@v6
+        with:
+          path: ~/.terraform.d/provider-mirror
+          key: terraform-providers-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('terraform/.terraform.lock.hcl') }}
+
       # The shell suite runs only the changed mobile scripts' suites (scope.sh bash_tests);
       # every other gate runs whole.
       - name: Run gates shard 1/1
