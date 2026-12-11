@@ -92,10 +92,6 @@ jobs:
       deployment_id: ${{ github.event.client_payload.deployment_id }}
       commit_sha: ${{ github.event.client_payload.sha }}
       status_context: deploy-production
-      # TEMPORARY (2026-12-11): skip the whole CI gate (e2e and checks) for the
-      # deploys right after the HCP outage, by request. Revert right after.
-      run_e2e_gate: false
-      run_ci_gate: false
       # release.yml forwards PPAP_CI_REPOS so the gate's full-suite e2e fans out
       # instead of collapsing onto this repo's 14-shard fallback.
       fleet: ${{ github.event.client_payload.fleet || inputs.fleet }}
