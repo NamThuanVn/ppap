@@ -1369,22 +1369,15 @@ jobs:
       # trivial placeholder for any missing script_name referenced by the
       # terraform modules; the real wrangler deploy overwrites it later in
       # this same job. Idempotent — a no-op GET per worker once they exist.
-      # The account id comes from the PREVIOUS state's outputs (readable after
-      # init, before apply) and the token from Infisical; on a completely fresh
-      # workspace there are no outputs, so the step skips and the documented
-      # two-pass bootstrap applies
-      # (see docs/engineering/platform/infrastructure.md § Production cold-start bootstrap).
+      # The account id and token come from the "Cloudflare + Terraform state
+      # credentials" step (tfvars + Infisical), not from the previous state's
+      # outputs: a state rebuilt by import (as after the HCP outage) has no
+      # outputs, and reading them there skipped this step and failed the apply.
       - name: Bootstrap missing Workers (secrets cold-start)
         working-directory: terraform
         run: |
-          terraform output -json > /tmp/pre-outputs.json 2>/dev/null || echo '{}' > /tmp/pre-outputs.json
-          ACC="$(jq -r '.cloudflare_account_id.value // empty' /tmp/pre-outputs.json)"
-          TOKEN="${CLOUDFLARE_API_TOKEN:-}"
-          rm -f /tmp/pre-outputs.json
-          if [[ -z "$ACC" || -z "$TOKEN" ]]; then
-            echo "no prior terraform outputs (fresh workspace) — skipping bootstrap"
-            exit 0
-          fi
+          ACC="${CLOUDFLARE_ACCOUNT_ID:?CLOUDFLARE_ACCOUNT_ID is unset}"
+          TOKEN="${CLOUDFLARE_API_TOKEN:?CLOUDFLARE_API_TOKEN is unset}"
           echo "::add-mask::$ACC"
           echo "::add-mask::$TOKEN"
           printf 'export default { fetch() { return new Response("bootstrapping", { status: 503 }); } };\n' > /tmp/placeholder.mjs
