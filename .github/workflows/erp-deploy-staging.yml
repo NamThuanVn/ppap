@@ -28,6 +28,12 @@ concurrency:
 
 jobs:
   deploy:
+    # id-token: write reaches the reusable's Infisical steps (OIDC login); the
+    # reusable uses no GITHUB_TOKEN beyond these reads.
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
     uses: ./.github/workflows/erp-deploy-reusable.yml
     with:
       environment: staging
@@ -41,7 +47,7 @@ jobs:
       # there is none). A cross-cutting/shared change falls back to a full
       # deploy — see scripts/ci/deploy-targets.sh. A manual workflow_dispatch is
       # a FULL redeploy (every worker, every zone, Terraform apply): it exists to
-      # re-run by hand, and HCP variables change with no commit, so diffing from
+      # re-run by hand, and Infisical secrets change with no commit, so diffing from
       # the baseline would deploy nothing. Production stays full (its wrapper
       # omits both → the reusable defaults deploy everything).
       deploy_only_changed: ${{ github.event_name != 'workflow_dispatch' }}
@@ -60,7 +66,6 @@ jobs:
       run_ci_gate: false
       run_e2e_gate: false
     secrets:
-      TF_API_TOKEN: ${{ secrets.TF_API_TOKEN }}
       PAT_TOKEN_POOL: ${{ secrets.PAT_TOKEN_POOL }}
       FLEET_APP_ID: ${{ secrets.FLEET_APP_ID }}
       FLEET_APP_PRIVATE_KEY: ${{ secrets.FLEET_APP_PRIVATE_KEY }}

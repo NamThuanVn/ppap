@@ -34,7 +34,7 @@ on:
         type: string
         required: true
       tf_workspace:
-        description: 'HCP Terraform workspace name (namthuanvn-staging | namthuanvn-production).'
+        description: 'Terraform workspace name (namthuanvn-staging | namthuanvn-production). Selects the R2 state object and, via terraform/locals.tf, the environment.'
         type: string
         required: true
       domain:
@@ -97,8 +97,6 @@ on:
         required: false
         default: ''
     secrets:
-      TF_API_TOKEN:
-        required: true
       # The multi-account PAT pool — the ONLY token source. Required: the
       # single-PAT fallback was retired once the pool was live in all 8 stores,
       # because a fallback meant a mis-set pool silently reverted the whole
@@ -128,6 +126,9 @@ permissions: read-all
 
 env:
   PRIVATE_REPO: NamThuanVn/erp-namthuan
+  # Infisical project `erp-namthuan` (secrets moved off HCP Terraform after its
+  # 2026-12-09 breach). Not a secret. Environments: `staging` and `prod`.
+  INFISICAL_PROJECT_ID: 0cd89d77-e310-414a-bfb1-4a5a84fbc2ef
   # Every wrangler call in this workflow is one-shot (build --dry-run, vectorize,
   # deploy) and must exit. Wrangler's banner runs an npm version check whose
   # request it abandons after 3s without destroying it, leaving a ref'd socket to
@@ -410,7 +411,7 @@ jobs:
 
   # ───────────────────────────────────────────────────────────────────────────
   # 1. CI gate. Runs biome / typecheck / lint / vitest in parallel against
-  #    the deploy ref BEFORE any infra touches Cloudflare or HCP. Lives in
+  #    the deploy ref BEFORE any infra touches Cloudflare or the Terraform state. Lives in
   #    ppap (not the private repo) so deploys cost zero billed minutes —
   #    same reusable workflow PR-CI uses, just with a different ref.
   #
@@ -469,7 +470,7 @@ jobs:
   #        state's values are sufficient; a binding created by THIS commit is
   #        simply absent and resolves to a placeholder (TF_OUTPUTS_LENIENT).
   #      • zone builds — the VAPID public key + Sentry config baked into the
-  #        browser bundle. Both come from HCP workspace variables, so they are
+  #        browser bundle. Both come from Terraform variables, so they are
   #        already in the previous state's outputs.
   #    Cheap (init + `terraform output`, no plan/apply), so it barely delays the
   #    build fan-out.
@@ -501,11 +502,22 @@ jobs:
     runs-on: ubuntu-latest
     # No `tf-<env>` concurrency group here — this job only READS state. The
     # group lives on the deploy job, which owns the apply. (The cold-start
-    # fallback below can apply, but only on a state-less workspace, and HCP
-    # serializes runs per workspace anyway.)
+    # fallback below can apply, but only on a state-less workspace, and the
+    # backend's lock file serializes it against any other apply.)
+    # id-token: the job's GitHub OIDC token is what logs in to Infisical. Each
+    # environment's machine identity trusts only its own caller workflow (claim
+    # `workflow_ref` = erp-deploy-<env>.yml on main), so no `environment:` is
+    # needed here (see the note on Deployment rows in infrastructure.md).
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
     env:
-      TF_TOKEN_app_terraform_io: ${{ secrets.TF_API_TOKEN }}
       TF_WORKSPACE: ${{ inputs.tf_workspace }}
+      # Non-secret Terraform config is committed per environment; secrets come
+      # from Infisical as TF_VAR_* (see the "Secrets (Infisical)" step).
+      TF_CLI_ARGS_plan: -var-file=env/${{ inputs.environment }}.tfvars
+      TF_CLI_ARGS_apply: -var-file=env/${{ inputs.environment }}.tfvars
 
     steps:
       # PAT pool: pick whichever pooled account still has REST quota. ONE account's
@@ -609,9 +621,42 @@ jobs:
           ref: ${{ inputs.checkout_ref }}
           persist-credentials: false
 
+      # Every Terraform secret, as TF_VAR_* env vars, from Infisical folder /terraform.
+      # OIDC: nothing is stored on this public repo.
+      - name: Secrets (Infisical)
+        uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
+        with:
+          method: oidc
+          identity-id: ${{ inputs.environment == 'production' && vars.INFISICAL_IDENTITY_ID_PRODUCTION || vars.INFISICAL_IDENTITY_ID_STAGING }}
+          project-id: ${{ env.INFISICAL_PROJECT_ID }}
+          env-slug: ${{ inputs.environment == 'production' && 'prod' || 'staging' }}
+          secret-path: /terraform
+
+      # wrangler's credentials, and the R2 keys for the Terraform state backend,
+      # derived from the deploy token: key id = the token's id, secret = SHA-256 of
+      # its value (docs/engineering/platform/infrastructure.md § Terraform Rules).
+      - name: Cloudflare + Terraform state credentials
+        run: |
+          set -euo pipefail
+          : "${TF_VAR_cloudflare_api_token:?TF_VAR_cloudflare_api_token is missing from Infisical /terraform}"
+          ACC="$(sed -n 's/^cloudflare_account_id *= *"\(.*\)"/\1/p' terraform/env/${{ inputs.environment }}.tfvars)"
+          KEY_ID="$(curl -fsS --retry 3 "https://api.cloudflare.com/client/v4/accounts/$ACC/tokens/verify" \
+            -H "Authorization: Bearer $TF_VAR_cloudflare_api_token" | jq -er .result.id)"
+          SECRET="$(printf %s "$TF_VAR_cloudflare_api_token" | sha256sum | cut -d' ' -f1)"
+          echo "::add-mask::$ACC"
+          echo "::add-mask::$KEY_ID"
+          echo "::add-mask::$SECRET"
+          {
+            echo "CLOUDFLARE_ACCOUNT_ID=$ACC"
+            echo "CLOUDFLARE_API_TOKEN=$TF_VAR_cloudflare_api_token"
+            echo "AWS_ENDPOINT_URL_S3=https://$ACC.r2.cloudflarestorage.com"
+            echo "AWS_ACCESS_KEY_ID=$KEY_ID"
+            echo "AWS_SECRET_ACCESS_KEY=$SECRET"
+          } >> "$GITHUB_ENV"
+
       - uses: hashicorp/setup-terraform@v4
         with:
-          terraform_version: '1.9.0'
+          terraform_version: '1.14.9'
 
       - name: Terraform Init
         working-directory: terraform
@@ -835,6 +880,14 @@ jobs:
     needs: [tf-outputs, changes]
     if: ${{ !cancelled() && !failure() && needs.changes.outputs.zones != '[]' }}
     runs-on: ubuntu-latest
+    # id-token: the job's GitHub OIDC token is what logs in to Infisical. Each
+    # environment's machine identity trusts only its own caller workflow (claim
+    # `workflow_ref` = erp-deploy-<env>.yml on main), so no `environment:` is
+    # needed here (see the note on Deployment rows in infrastructure.md).
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
     strategy:
       fail-fast: false
       matrix:
@@ -977,7 +1030,7 @@ jobs:
           path: ${{ matrix.zone.dir }}/.next/cache
           key: ${{ steps.keys.outputs.next }}
 
-      # VAPID public key (Web Push) — lives in HCP, surfaced via tf-outputs.
+      # VAPID public key (Web Push) — a Terraform variable, surfaced via tf-outputs.
       - name: Load VAPID public key from tf-outputs
         id: vapid
         run: |
@@ -986,11 +1039,25 @@ jobs:
       # Sentry config — all four optional. Empty values skip the echo so the
       # SDK initializes with `enabled: false`. See `docs/engineering/runbooks/sentry.md`.
       # Every zone shares the one dashboard Sentry project (they are one product).
+      # Only the Sentry auth token (source-map upload), fetched by name so the build,
+      # which runs third-party code, sees no other secret. Optional like before: a
+      # missing token only leaves stack frames minified.
+      - name: Sentry auth token (Infisical)
+        continue-on-error: true
+        uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
+        with:
+          method: oidc
+          identity-id: ${{ inputs.environment == 'production' && vars.INFISICAL_IDENTITY_ID_PRODUCTION || vars.INFISICAL_IDENTITY_ID_STAGING }}
+          project-id: ${{ env.INFISICAL_PROJECT_ID }}
+          env-slug: ${{ inputs.environment == 'production' && 'prod' || 'staging' }}
+          secret-path: /terraform
+          secret-name: TF_VAR_sentry_auth_token
+
       - name: Load Sentry config from tf-outputs
         id: sentry
         run: |
           jq -r .sentry_dsn_dashboard.value     /tmp/tf-outputs.json | xargs -I {} echo "dsn={}"          >> "$GITHUB_OUTPUT"
-          jq -r .sentry_auth_token.value        /tmp/tf-outputs.json | xargs -I {} echo "auth_token={}"  >> "$GITHUB_OUTPUT"
+          echo "auth_token=${TF_VAR_sentry_auth_token:-}" >> "$GITHUB_OUTPUT"
           jq -r .sentry_org.value               /tmp/tf-outputs.json | xargs -I {} echo "org={}"         >> "$GITHUB_OUTPUT"
           jq -r .sentry_project_dashboard.value /tmp/tf-outputs.json | xargs -I {} echo "project={}"     >> "$GITHUB_OUTPUT"
 
@@ -1091,9 +1158,20 @@ jobs:
     concurrency:
       group: tf-${{ inputs.environment }}
       cancel-in-progress: false
+    # id-token: the job's GitHub OIDC token is what logs in to Infisical. Each
+    # environment's machine identity trusts only its own caller workflow (claim
+    # `workflow_ref` = erp-deploy-<env>.yml on main), so no `environment:` is
+    # needed here (see the note on Deployment rows in infrastructure.md).
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
     env:
-      TF_TOKEN_app_terraform_io: ${{ secrets.TF_API_TOKEN }}
       TF_WORKSPACE: ${{ inputs.tf_workspace }}
+      # Non-secret Terraform config is committed per environment; secrets come
+      # from Infisical as TF_VAR_* (see the "Secrets (Infisical)" step).
+      TF_CLI_ARGS_plan: -var-file=env/${{ inputs.environment }}.tfvars
+      TF_CLI_ARGS_apply: -var-file=env/${{ inputs.environment }}.tfvars
 
     steps:
       # PAT pool: pick whichever pooled account still has REST quota. ONE account's
@@ -1223,9 +1301,42 @@ jobs:
       # ── Infra ─────────────────────────────────────────────────────────────
       # Everything above is apply-independent, so the apply lands as late as
       # possible: from here to the first `wrangler deploy` is seconds.
+      # Every Terraform secret, as TF_VAR_* env vars, from Infisical folder /terraform.
+      # OIDC: nothing is stored on this public repo.
+      - name: Secrets (Infisical)
+        uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
+        with:
+          method: oidc
+          identity-id: ${{ inputs.environment == 'production' && vars.INFISICAL_IDENTITY_ID_PRODUCTION || vars.INFISICAL_IDENTITY_ID_STAGING }}
+          project-id: ${{ env.INFISICAL_PROJECT_ID }}
+          env-slug: ${{ inputs.environment == 'production' && 'prod' || 'staging' }}
+          secret-path: /terraform
+
+      # wrangler's credentials, and the R2 keys for the Terraform state backend,
+      # derived from the deploy token: key id = the token's id, secret = SHA-256 of
+      # its value (docs/engineering/platform/infrastructure.md § Terraform Rules).
+      - name: Cloudflare + Terraform state credentials
+        run: |
+          set -euo pipefail
+          : "${TF_VAR_cloudflare_api_token:?TF_VAR_cloudflare_api_token is missing from Infisical /terraform}"
+          ACC="$(sed -n 's/^cloudflare_account_id *= *"\(.*\)"/\1/p' terraform/env/${{ inputs.environment }}.tfvars)"
+          KEY_ID="$(curl -fsS --retry 3 "https://api.cloudflare.com/client/v4/accounts/$ACC/tokens/verify" \
+            -H "Authorization: Bearer $TF_VAR_cloudflare_api_token" | jq -er .result.id)"
+          SECRET="$(printf %s "$TF_VAR_cloudflare_api_token" | sha256sum | cut -d' ' -f1)"
+          echo "::add-mask::$ACC"
+          echo "::add-mask::$KEY_ID"
+          echo "::add-mask::$SECRET"
+          {
+            echo "CLOUDFLARE_ACCOUNT_ID=$ACC"
+            echo "CLOUDFLARE_API_TOKEN=$TF_VAR_cloudflare_api_token"
+            echo "AWS_ENDPOINT_URL_S3=https://$ACC.r2.cloudflarestorage.com"
+            echo "AWS_ACCESS_KEY_ID=$KEY_ID"
+            echo "AWS_SECRET_ACCESS_KEY=$SECRET"
+          } >> "$GITHUB_ENV"
+
       - uses: hashicorp/setup-terraform@v4
         with:
-          terraform_version: '1.9.0'
+          terraform_version: '1.14.9'
 
       - name: Terraform Init
         working-directory: terraform
@@ -1239,16 +1350,17 @@ jobs:
       # trivial placeholder for any missing script_name referenced by the
       # terraform modules; the real wrangler deploy overwrites it later in
       # this same job. Idempotent — a no-op GET per worker once they exist.
-      # Credentials come from the PREVIOUS state's outputs (readable after
-      # init, before apply); on a completely fresh workspace there are none,
-      # so the step skips and the documented two-pass HCP bootstrap applies
+      # The account id comes from the PREVIOUS state's outputs (readable after
+      # init, before apply) and the token from Infisical; on a completely fresh
+      # workspace there are no outputs, so the step skips and the documented
+      # two-pass bootstrap applies
       # (see docs/engineering/platform/infrastructure.md § Production cold-start bootstrap).
       - name: Bootstrap missing Workers (secrets cold-start)
         working-directory: terraform
         run: |
           terraform output -json > /tmp/pre-outputs.json 2>/dev/null || echo '{}' > /tmp/pre-outputs.json
           ACC="$(jq -r '.cloudflare_account_id.value // empty' /tmp/pre-outputs.json)"
-          TOKEN="$(jq -r '.cloudflare_api_token.value // empty' /tmp/pre-outputs.json)"
+          TOKEN="${CLOUDFLARE_API_TOKEN:-}"
           rm -f /tmp/pre-outputs.json
           if [[ -z "$ACC" || -z "$TOKEN" ]]; then
             echo "no prior terraform outputs (fresh workspace) — skipping bootstrap"
@@ -1502,7 +1614,7 @@ jobs:
       # because the catch-all was off. Runs only when Terraform manages Email
       # Routing for this environment (output email_routing_managed), after the
       # workers are uploaded. Never sends DATA. Exit 1 = rejected → fails the job
-      # (the message names the HCP variable). Exit 3 = port 25 unreachable from
+      # (the message names the Terraform variable). Exit 3 = port 25 unreachable from
       # this runner (GitHub-hosted runners often block it) → a loud warning,
       # NOT a pass: run `bash scripts/gate/data/email-inbound.sh <domain>`
       # from a host that can reach port 25.
