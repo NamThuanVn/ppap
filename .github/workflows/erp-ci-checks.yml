@@ -133,7 +133,26 @@ on:
       ERP_HUB_CLIENT_SECRET_PRODUCTION:
         required: false
 
-permissions: read-all
+# Every read scope actionlint knows, spelled out instead of `read-all`: a called
+# workflow may not request more than its caller job grants, and `read-all` also
+# requests scopes newer than actionlint (drives, code-quality, ...), which no
+# caller can list without failing the workflows gate. The staging deploy caller
+# grants exactly these plus `id-token: write`.
+permissions:
+  actions: read
+  attestations: read
+  checks: read
+  contents: read
+  deployments: read
+  discussions: read
+  issues: read
+  models: read
+  packages: read
+  pages: read
+  pull-requests: read
+  repository-projects: read
+  security-events: read
+  statuses: read
 
 env:
   PRIVATE_REPO: NamThuanVn/erp-namthuan

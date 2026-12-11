@@ -28,10 +28,10 @@ concurrency:
 
 jobs:
   deploy:
-    # read-all plus id-token: write (the Infisical OIDC login). A called workflow
-    # may not ask for more than its caller job grants, and the reusable (and the
-    # erp-ci-checks.yml it calls) declare `permissions: read-all`, so every read
-    # scope is listed here: granting less fails the run at startup.
+    # The read scopes the reusable (and the erp-ci-checks.yml it calls) declare,
+    # plus id-token: write for the Infisical OIDC login. A called workflow may not
+    # ask for more than its caller job grants: granting less fails the run at
+    # startup. Keep this list in step with theirs.
     permissions:
       actions: read
       attestations: read
