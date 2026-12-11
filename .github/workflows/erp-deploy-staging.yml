@@ -28,12 +28,26 @@ concurrency:
 
 jobs:
   deploy:
-    # id-token: write reaches the reusable's Infisical steps (OIDC login); the
-    # reusable uses no GITHUB_TOKEN beyond these reads.
+    # read-all plus id-token: write (the Infisical OIDC login). A called workflow
+    # may not ask for more than its caller job grants, and the reusable (and the
+    # erp-ci-checks.yml it calls) declare `permissions: read-all`, so every read
+    # scope is listed here: granting less fails the run at startup.
     permissions:
       actions: read
+      attestations: read
+      checks: read
       contents: read
+      deployments: read
+      discussions: read
       id-token: write
+      issues: read
+      models: read
+      packages: read
+      pages: read
+      pull-requests: read
+      repository-projects: read
+      security-events: read
+      statuses: read
     uses: ./.github/workflows/erp-deploy-reusable.yml
     with:
       environment: staging
