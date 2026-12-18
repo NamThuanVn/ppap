@@ -135,7 +135,8 @@ jobs:
           GH_TOKEN: ${{ env.RESOLVED_PAT }}
         run: |
           set -euo pipefail
-          git diff --quiet -- scripts/ci/e2e/durations.json && { echo "durations.json unchanged"; exit 0; }
+          # routes.json rides along: the pages each spec visits, from the same run's logs.
+          git diff --quiet -- scripts/ci/e2e/durations.json scripts/ci/e2e/routes.json && { echo "durations.json and routes.json unchanged"; exit 0; }
           OPEN=$(gh pr list -R NamThuanVn/erp-namthuan --state open --search 'head:agent/chore/e2e-durations' --json headRefName --jq '[.[] | select(.headRefName | startswith("agent/chore/e2e-durations"))] | length')
           [ "$OPEN" = 0 ] || { echo "an e2e-durations PR is already open — skipping"; exit 0; }
           if [ "${FLEET_AUTH_MODE:-}" = app ]; then

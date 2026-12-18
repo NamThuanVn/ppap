@@ -688,6 +688,17 @@ jobs:
         id: pin
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
+      # scripts/ci/e2e/impact.mjs parses the changed code with TypeScript to trace it to the
+      # routes it reaches. This job installs nothing else, so it gets the parser alone (~3 s);
+      # without it plan.sh maps each file by its path, as before.
+      - name: TypeScript for the e2e impact trace
+        if: ${{ inputs.e2e_changed_only }}
+        run: |
+          TS="$(node -p "require('./package.json').devDependencies.typescript")"
+          if npm install --prefix "$RUNNER_TEMP/ts" --no-save --no-audit --no-fund "typescript@$TS" >/dev/null; then
+            echo "E2E_IMPACT_TS=$RUNNER_TEMP/ts/node_modules/typescript" >> "$GITHUB_ENV"
+          fi
+
       - id: plan
         env:
           CHANGED_ONLY: ${{ inputs.e2e_changed_only }}
