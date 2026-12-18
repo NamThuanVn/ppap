@@ -136,6 +136,12 @@ on:
         required: false
       ERP_HUB_CLIENT_SECRET_PRODUCTION:
         required: false
+      # The shared R2 cache's key. Optional: unset, every cache step uses GitHub's own
+      # cache — the deploy gate passes none, so it never reads what a PR saved.
+      CI_CACHE_KEY_ID:
+        required: false
+      CI_CACHE_SECRET:
+        required: false
 
 # Every read scope actionlint knows, spelled out instead of `read-all`: a called
 # workflow may not request more than its caller job grants, and `read-all` also
@@ -159,6 +165,12 @@ permissions:
   statuses: read
 
 env:
+  # The shared CI cache on R2 (docs/engineering/platform/ppap-ci-fleet.md): every cache step
+  # reads these, and falls back to GitHub's own cache while they are unset.
+  CI_CACHE_ENDPOINT: ${{ vars.CI_CACHE_ENDPOINT }}
+  CI_CACHE_BUCKET: ${{ vars.CI_CACHE_BUCKET }}
+  CI_CACHE_KEY_ID: ${{ secrets.CI_CACHE_KEY_ID }}
+  CI_CACHE_SECRET: ${{ secrets.CI_CACHE_SECRET }}
   PRIVATE_REPO: NamThuanVn/erp-namthuan
   # Pre-seed init.defaultBranch so actions/checkout's internal `git init` stops
   # printing the "hint: git config --global init.defaultBranch <name>" line on
@@ -945,8 +957,14 @@ jobs:
       # change another zone's emitted CSS.
       - name: Cache zone bundle
         id: zonetar
-        uses: actions/cache@v6
+        uses: tespkg/actions-cache@e07e2d4953dc8c020d447363e5064e36d04f3cf9 # v1.10.2
+        env:
+          AWS_ACCESS_KEY_ID: ${{ env.CI_CACHE_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ env.CI_CACHE_SECRET }}
         with:
+          endpoint: ${{ env.CI_CACHE_ENDPOINT || 'r2.invalid' }}
+          bucket: ${{ env.CI_CACHE_BUCKET || 'unset' }}
+          region: auto
           path: zone-${{ matrix.zone.name }}.tar
           key: ${{ steps.keys.outputs.zonetar }}
           # No restore-keys ON PURPOSE: a partial-match restore would hand back
@@ -973,8 +991,14 @@ jobs:
       # `Check the shell stylesheet` still fails closed on a stale sheet.
       - name: Cache Next build
         if: steps.zonetar.outputs.cache-hit != 'true'
-        uses: actions/cache@v6
+        uses: tespkg/actions-cache@e07e2d4953dc8c020d447363e5064e36d04f3cf9 # v1.10.2
+        env:
+          AWS_ACCESS_KEY_ID: ${{ env.CI_CACHE_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ env.CI_CACHE_SECRET }}
         with:
+          endpoint: ${{ env.CI_CACHE_ENDPOINT || 'r2.invalid' }}
+          bucket: ${{ env.CI_CACHE_BUCKET || 'unset' }}
+          region: auto
           path: ${{ matrix.zone.dir }}/.next/cache
           key: ${{ steps.keys.outputs.next }}
           restore-keys: ${{ steps.keys.outputs.nextprefix }}
@@ -1807,8 +1831,14 @@ jobs:
 
       # The provider mirror scripts/gate/ci/terraform.sh reads instead of the registry:
       # one download per lock change, so a registry timeout cannot redden the gate.
-      - uses: actions/cache@v6
+      - uses: tespkg/actions-cache@e07e2d4953dc8c020d447363e5064e36d04f3cf9 # v1.10.2
+        env:
+          AWS_ACCESS_KEY_ID: ${{ env.CI_CACHE_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ env.CI_CACHE_SECRET }}
         with:
+          endpoint: ${{ env.CI_CACHE_ENDPOINT || 'r2.invalid' }}
+          bucket: ${{ env.CI_CACHE_BUCKET || 'unset' }}
+          region: auto
           path: ~/.terraform.d/provider-mirror
           key: terraform-providers-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('terraform/.terraform.lock.hcl') }}
 

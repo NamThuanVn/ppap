@@ -38,10 +38,19 @@ runs:
     # so a second block scalar above it would make the gate audit the wrong
     # step. (Don't write that marker literally anywhere above it either — the
     # scan is line-based and will happily match a comment.)
+    # Every cache here goes to the shared R2 cache when the calling workflow sets
+    # CI_CACHE_* (docs/engineering/platform/ppap-ci-fleet.md); unset — the deploy
+    # workflows — it falls back to GitHub's own cache, exactly as before.
     - name: Restore pnpm binary
       id: pnpm-bin
-      uses: actions/cache@v6
+      uses: tespkg/actions-cache@e07e2d4953dc8c020d447363e5064e36d04f3cf9 # v1.10.2
+      env:
+        AWS_ACCESS_KEY_ID: ${{ env.CI_CACHE_KEY_ID }}
+        AWS_SECRET_ACCESS_KEY: ${{ env.CI_CACHE_SECRET }}
       with:
+        endpoint: ${{ env.CI_CACHE_ENDPOINT || 'r2.invalid' }}
+        bucket: ${{ env.CI_CACHE_BUCKET || 'unset' }}
+        region: auto
         path: ${{ steps.pnpm.outputs.dir }}
         key: pnpm-bin-${{ steps.pnpm.outputs.platform }}-${{ steps.pnpm.outputs.version }}
 
@@ -114,8 +123,11 @@ runs:
 
     - name: Restore node_modules cache
       id: cache
-      uses: actions/cache/restore@v6
+      uses: tespkg/actions-cache/restore@e07e2d4953dc8c020d447363e5064e36d04f3cf9 # v1.10.2
       with:
+        endpoint: ${{ env.CI_CACHE_ENDPOINT || 'r2.invalid' }}
+        bucket: ${{ env.CI_CACHE_BUCKET || 'unset' }}
+        region: auto
         path: |
           node_modules
           apis/*/node_modules
@@ -126,6 +138,8 @@ runs:
         key: pnpm-modules-${{ steps.platform.outputs.os }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml') }}
       env:
         NODE_OPTIONS: --no-deprecation
+        AWS_ACCESS_KEY_ID: ${{ env.CI_CACHE_KEY_ID }}
+        AWS_SECRET_ACCESS_KEY: ${{ env.CI_CACHE_SECRET }}
 
     - name: Install dependencies
       if: steps.cache.outputs.cache-hit != 'true'
@@ -152,8 +166,11 @@ runs:
 
     - name: Save node_modules cache
       if: steps.cache.outputs.cache-hit != 'true' && steps.whole.outputs.sparse != 'true'
-      uses: actions/cache/save@v6
+      uses: tespkg/actions-cache/save@e07e2d4953dc8c020d447363e5064e36d04f3cf9 # v1.10.2
       with:
+        endpoint: ${{ env.CI_CACHE_ENDPOINT || 'r2.invalid' }}
+        bucket: ${{ env.CI_CACHE_BUCKET || 'unset' }}
+        region: auto
         path: |
           node_modules
           apis/*/node_modules
@@ -161,6 +178,9 @@ runs:
           packages/*/node_modules
           monolith/*/node_modules
           scripts/node_modules
-        key: ${{ steps.cache.outputs.cache-primary-key }}
+        # The restore step's key: this action has no cache-primary-key output.
+        key: pnpm-modules-${{ steps.platform.outputs.os }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml') }}
       env:
         NODE_OPTIONS: --no-deprecation
+        AWS_ACCESS_KEY_ID: ${{ env.CI_CACHE_KEY_ID }}
+        AWS_SECRET_ACCESS_KEY: ${{ env.CI_CACHE_SECRET }}

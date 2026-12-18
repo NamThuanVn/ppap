@@ -342,6 +342,8 @@ jobs:
       ERP_HUB_CLIENT_SECRET_STAGING: ${{ secrets.ERP_HUB_CLIENT_SECRET_STAGING }}
       ERP_HUB_CLIENT_ID_PRODUCTION: ${{ secrets.ERP_HUB_CLIENT_ID_PRODUCTION }}
       ERP_HUB_CLIENT_SECRET_PRODUCTION: ${{ secrets.ERP_HUB_CLIENT_SECRET_PRODUCTION }}
+      CI_CACHE_KEY_ID: ${{ secrets.CI_CACHE_KEY_ID }}
+      CI_CACHE_SECRET: ${{ secrets.CI_CACHE_SECRET }}
 
   # Publishes each check job's failures to the PR AS THAT JOB FINISHES, instead
   # of making the agent driving the PR wait for `report` below.

@@ -117,6 +117,12 @@ permissions: read-all
 # rule recovers it).
 
 env:
+  # The shared CI cache on R2 (docs/engineering/platform/ppap-ci-fleet.md): every cache step
+  # reads these, and falls back to GitHub's own cache while they are unset.
+  CI_CACHE_ENDPOINT: ${{ vars.CI_CACHE_ENDPOINT }}
+  CI_CACHE_BUCKET: ${{ vars.CI_CACHE_BUCKET }}
+  CI_CACHE_KEY_ID: ${{ secrets.CI_CACHE_KEY_ID }}
+  CI_CACHE_SECRET: ${{ secrets.CI_CACHE_SECRET }}
   PRIVATE_REPO: NamThuanVn/erp-namthuan
   # The agent fork (FORK_REPO) — ONE shared namespace on purpose, and not because
   # any one account is special. `scripts/agent/board/claim/todo.mjs` creates the
@@ -609,9 +615,15 @@ jobs:
 
       - name: Cache Playwright browsers
         if: (env.ITEM_ARG != '' || steps.claim.outputs.claimed == 'true') && steps.pool.outputs.exhausted != 'true'
-        uses: actions/cache@v6
+        uses: tespkg/actions-cache@e07e2d4953dc8c020d447363e5064e36d04f3cf9 # v1.10.2
         id: pw-cache
+        env:
+          AWS_ACCESS_KEY_ID: ${{ env.CI_CACHE_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ env.CI_CACHE_SECRET }}
         with:
+          endpoint: ${{ env.CI_CACHE_ENDPOINT || 'r2.invalid' }}
+          bucket: ${{ env.CI_CACHE_BUCKET || 'unset' }}
+          region: auto
           path: ${{ runner.os == 'macOS' && '~/Library/Caches/ms-playwright' || '~/.cache/ms-playwright' }}
           key: playwright-${{ runner.os }}-${{ steps.pw.outputs.version }}
 
@@ -679,8 +691,14 @@ jobs:
           echo "codegraph=codegraph-v1-${{ hashFiles('apps/**', 'apis/**', 'packages/**') }}" >> "$GITHUB_OUTPUT"
 
       - name: Cache monolith Next build
-        uses: actions/cache@v6
+        uses: tespkg/actions-cache@e07e2d4953dc8c020d447363e5064e36d04f3cf9 # v1.10.2
+        env:
+          AWS_ACCESS_KEY_ID: ${{ env.CI_CACHE_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ env.CI_CACHE_SECRET }}
         with:
+          endpoint: ${{ env.CI_CACHE_ENDPOINT || 'r2.invalid' }}
+          bucket: ${{ env.CI_CACHE_BUCKET || 'unset' }}
+          region: auto
           path: monolith/app/.next-e2e/cache
           key: ${{ steps.keys.outputs.mononext }}
           restore-keys: |
@@ -689,8 +707,14 @@ jobs:
 
       - name: Cache codegraph index
         if: (env.ITEM_ARG != '' || steps.claim.outputs.claimed == 'true') && steps.pool.outputs.exhausted != 'true'
-        uses: actions/cache@v6
+        uses: tespkg/actions-cache@e07e2d4953dc8c020d447363e5064e36d04f3cf9 # v1.10.2
+        env:
+          AWS_ACCESS_KEY_ID: ${{ env.CI_CACHE_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ env.CI_CACHE_SECRET }}
         with:
+          endpoint: ${{ env.CI_CACHE_ENDPOINT || 'r2.invalid' }}
+          bucket: ${{ env.CI_CACHE_BUCKET || 'unset' }}
+          region: auto
           path: .codegraph
           key: ${{ steps.keys.outputs.codegraph }}
           restore-keys: |

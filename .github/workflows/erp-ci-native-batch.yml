@@ -38,6 +38,12 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  # The shared CI cache on R2 (docs/engineering/platform/ppap-ci-fleet.md): every cache step
+  # reads these, and falls back to GitHub's own cache while they are unset.
+  CI_CACHE_ENDPOINT: ${{ vars.CI_CACHE_ENDPOINT }}
+  CI_CACHE_BUCKET: ${{ vars.CI_CACHE_BUCKET }}
+  CI_CACHE_KEY_ID: ${{ secrets.CI_CACHE_KEY_ID }}
+  CI_CACHE_SECRET: ${{ secrets.CI_CACHE_SECRET }}
   PRIVATE_REPO: NamThuanVn/erp-namthuan
   GIT_CONFIG_COUNT: "1"
   GIT_CONFIG_KEY_0: init.defaultBranch
@@ -538,8 +544,14 @@ jobs:
       # entry each fleet repo almost always missed (#8362). A stale restore is safe: xcodebuild
       # fetches only what the declarations changed.
       - name: Cache Swift packages
-        uses: actions/cache@v6
+        uses: tespkg/actions-cache@e07e2d4953dc8c020d447363e5064e36d04f3cf9 # v1.10.2
+        env:
+          AWS_ACCESS_KEY_ID: ${{ env.CI_CACHE_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ env.CI_CACHE_SECRET }}
         with:
+          endpoint: ${{ env.CI_CACHE_ENDPOINT || 'r2.invalid' }}
+          bucket: ${{ env.CI_CACHE_BUCKET || 'unset' }}
+          region: auto
           path: ${{ runner.temp }}/dd/SourcePackages
           key: ios-spm-v1-${{ hashFiles('apps/mobile/ios/project.yml', 'apps/mobile/ios/Packages/*/Package.swift') }}
           restore-keys: ios-spm-v1-
@@ -552,8 +564,14 @@ jobs:
       # now. That fixed time is why the key hashes every file in Packages/ and there are no restore-keys: an
       # entry restores only onto the exact sources it was built from, so an edited package is never skipped.
       - name: Cache compiled Swift packages
-        uses: actions/cache@v6
+        uses: tespkg/actions-cache@e07e2d4953dc8c020d447363e5064e36d04f3cf9 # v1.10.2
+        env:
+          AWS_ACCESS_KEY_ID: ${{ env.CI_CACHE_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ env.CI_CACHE_SECRET }}
         with:
+          endpoint: ${{ env.CI_CACHE_ENDPOINT || 'r2.invalid' }}
+          bucket: ${{ env.CI_CACHE_BUCKET || 'unset' }}
+          region: auto
           path: |
             ${{ runner.temp }}/dd/Build
             !${{ runner.temp }}/dd/Build/Intermediates.noindex/NamThuan.build
