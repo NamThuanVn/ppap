@@ -134,6 +134,14 @@ runs:
         NODE_OPTIONS: --no-deprecation
       run: pnpm install --frozen-lockfile --prefer-offline
 
+    # node_modules now matches pnpm-lock.yaml: installed above, or restored under a key that
+    # hashes it. Without this, pnpm 11's verifyDepsBeforeRun re-verified all ~1,634 lockfile
+    # entries on every job's first `pnpm run` (8–12s a job, ppap run 50210359827) — the
+    # reason scripts/ci/e2e/ci-boot.sh and erp-ci-native-batch.yml already turn it off.
+    - name: Skip pnpm's pre-run dependency check
+      shell: bash
+      run: echo "pnpm_config_verify_deps_before_run=false" >> "$GITHUB_ENV"
+
     # A sparse checkout installs only the workspaces it holds; saving that under the full key
     # is the same poisoning as above, so it is never saved.
     - name: Check the checkout is whole

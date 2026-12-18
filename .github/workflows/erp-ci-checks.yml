@@ -902,6 +902,7 @@ jobs:
         run: |
           echo "zonetar=zonetar-v2-${{ runner.os }}-${{ matrix.zone.name }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'tsconfig.base.json', '.github/actions/install/action.yml', format('{0}/**', matrix.zone.dir), 'apps/web/*/*/src/app/**', 'apps/web/*/*/src/components/scpms/**', 'apps/web/core/shell/src/styles/**', matrix.zone.name == 'remotes' && 'apps/web/zones/*/src/**' || 'apps/web/core/shell/src/styles/**', 'scripts/ci/remote/**', 'packages/api-types/**', 'packages/utils/**', 'packages/dashboard-shell/**') }}" >> "$GITHUB_OUTPUT"
           echo "next=next-${{ runner.os }}-${{ matrix.zone.name }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ hashFiles(format('{0}/**', matrix.zone.dir), 'apps/web/*/*/src/app/**', 'apps/web/*/*/src/components/scpms/**', 'apps/web/core/shell/src/styles/**', 'packages/api-types/**', 'packages/utils/**', 'packages/dashboard-shell/**') }}" >> "$GITHUB_OUTPUT"
+          echo "nextprefix=next-${{ runner.os }}-${{ matrix.zone.name }}-${{ hashFiles('pnpm-lock.yaml') }}-" >> "$GITHUB_OUTPUT"
 
       # OUTPUT cache — the packaged bundle itself, not just the compiler cache.
       # On a hit this job does checkout → restore → upload (~10s) and skips
@@ -960,24 +961,39 @@ jobs:
       # source. Keyed per-zone so the matrix legs don't clobber one another's
       # cache. Scoped to this zone's own inputs for the same reason as the
       # bundle cache above — an `apps/web/**` key made every zone miss on any app
-      # change. The key also names every zone's `src/app`, every zone's `src/components/scpms` and the shell styles:
-      # the shell's Tailwind CSS scans those via `@source`, and a restored
-      # compiler cache does not notice a class added outside `apps/web/core/shell` — the
-      # shell served CSS without `min-w-39` (PR #7825, OMS po-list-po-total). So
-      # there are NO restore-keys either: a stale compiler cache is NOT only a
-      # slower build.
+      # change.
+      #
+      # restore-keys DO apply here (same lockfile, any source): the exact key
+      # missed on every PR measured (72 of 100 main commits change the shell's
+      # inputs), so the shell compiled cold every run — 94–144s of webpack. A
+      # restored compiler cache does not notice a class added outside
+      # `apps/web/core/shell` (PR #7825, `min-w-39` missing), so `Stamp the shell
+      # stylesheet` below writes the @source scan's hash into globals.css first:
+      # the file changes exactly when the scan does, and webpack recompiles it.
+      # `Check the shell stylesheet` still fails closed on a stale sheet.
       - name: Cache Next build
         if: steps.zonetar.outputs.cache-hit != 'true'
         uses: actions/cache@v6
         with:
           path: ${{ matrix.zone.dir }}/.next/cache
           key: ${{ steps.keys.outputs.next }}
+          restore-keys: ${{ steps.keys.outputs.nextprefix }}
+
+      - name: Stamp the shell stylesheet
+        if: steps.zonetar.outputs.cache-hit != 'true' && matrix.zone.name == 'shell'
+        run: |
+          if [ ! -f scripts/ci/shell-css.mjs ] || ! grep -q -- --stamp scripts/ci/shell-css.mjs; then echo "::notice::shell-css.mjs --stamp is not in this ref — the build compiles cold"; rm -rf apps/web/core/shell/.next/cache; exit 0; fi
+          node scripts/ci/shell-css.mjs --stamp
 
       # Generic relative `/api` build — no host/port baked, so the same bundle
       # boots on every shard's free port.
       - name: Build zone (OpenNext shell / zone remote)
         if: steps.zonetar.outputs.cache-hit != 'true'
         run: pnpm --filter ${{ matrix.zone.pkg }} run build:pages
+        env:
+          # The typecheck shards already run tsc (with `next typegen`) on the shell;
+          # Next's own pass here added 48–77s to the e2e critical path.
+          NEXT_BUILD_SKIP_TYPECHECK: '1'
 
       # The shell's built stylesheet must hold every utility its @source scan
       # produces — a stale compiler cache otherwise ships an old sheet with a green
@@ -1184,7 +1200,11 @@ jobs:
   # crashed job (empty output) is a red run, never a silent pass.
   e2e:
     name: 1 · CI · E2E
-    needs: [e2e-plan, e2e-build-zones, e2e-seed]
+    # Not `needs` the zone builds or the seed: a scoped run dispatches its batches
+    # right after the plan, and they set up while the shell builds (~4 min), then
+    # wait on scripts/ci/e2e/await-build.sh. A full run, or a ref without it, waits
+    # for the builds here before dispatching — the order the `needs` used to give.
+    needs: [e2e-plan]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     # Bounded by the slowest remote shard; the batch jobs cap at 30 min each.
@@ -1296,8 +1316,6 @@ jobs:
           RUN_E2E: ${{ inputs.run_e2e }}
           PLAN_RESULT: ${{ needs.e2e-plan.result }}
           PLAN_RUN: ${{ needs.e2e-plan.outputs.run }}
-          BUILD_RESULT: ${{ needs.e2e-build-zones.result }}
-          SEED_RESULT: ${{ needs.e2e-seed.result }}
         run: |
           set -euo pipefail
           PROCEED=false
@@ -1310,8 +1328,6 @@ jobs:
           elif [ "$PLAN_RUN" != "true" ]; then
             # Change-scoped plan found nothing e2e-relevant.
             RESULT=success
-          elif [ "$BUILD_RESULT" != "success" ] || [ "$SEED_RESULT" != "success" ]; then
-            echo "::error::zone builds ($BUILD_RESULT) or seed ($SEED_RESULT) failed — no artifacts to test against."
           else
             PROCEED=true
           fi
@@ -1319,7 +1335,7 @@ jobs:
             echo "proceed=$PROCEED"
             echo "result=$RESULT"
           } >> "$GITHUB_OUTPUT"
-          echo "▶ e2e gate: run_e2e=$RUN_E2E plan=$PLAN_RESULT/$PLAN_RUN build=$BUILD_RESULT seed=$SEED_RESULT → proceed=$PROCEED" >&2
+          echo "▶ e2e gate: run_e2e=$RUN_E2E plan=$PLAN_RESULT/$PLAN_RUN → proceed=$PROCEED" >&2
 
       - uses: actions/checkout@v7
         if: ${{ steps.gate.outputs.proceed == 'true' }}
@@ -1328,6 +1344,37 @@ jobs:
           token: ${{ env.CHECKOUT_PAT || env.RESOLVED_PAT }}
           ref: ${{ needs.e2e-plan.outputs.sha }}
           persist-credentials: false
+
+      # Early = a scoped run on a ref whose batches know how to wait (fanout.mjs
+      # passes ctx.await_build, the batch runs scripts/ci/e2e/await-build.sh). Only scoped: a full
+      # run's ~64 shards would each hold a runner and poll through the build.
+      - name: Dispatch before the build?
+        id: early
+        if: ${{ steps.gate.outputs.proceed == 'true' }}
+        env:
+          MODE: ${{ needs.e2e-plan.outputs.mode }}
+        run: |
+          set -euo pipefail
+          EARLY=false
+          if [ "$MODE" = scoped ] && [ -f scripts/ci/e2e/await-build.sh ] && grep -q await_build scripts/ci/fanout.mjs; then EARLY=true; fi
+          echo "early=$EARLY" >> "$GITHUB_OUTPUT"
+          echo "▶ e2e dispatch before the build: $EARLY (mode=$MODE)" >&2
+
+      # A ref older than scripts/ci/e2e/await-build.sh (a rollback tag) takes it from main.
+      - name: Wait for the zone builds and seed
+        if: ${{ steps.gate.outputs.proceed == 'true' && steps.early.outputs.early != 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAIN_TOKEN: ${{ env.RESOLVED_PAT }}
+        run: |
+          set -euo pipefail
+          f=scripts/ci/e2e/await-build.sh
+          if [ ! -f "$f" ]; then
+            curl -sf -m 20 -H "Authorization: Bearer $MAIN_TOKEN" -o "$RUNNER_TEMP/await-build-from-main" \
+              "https://raw.githubusercontent.com/NamThuanVn/erp-namthuan/main/$f"
+            f="$RUNNER_TEMP/await-build-from-main"
+          fi
+          bash "$f" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
 
       # ONE step: each batch leaves the moment a fleet host with room is found
       # (random order, never this repo nor NamThuanVn/ppap), then the same step
@@ -1354,6 +1401,8 @@ jobs:
           PR_NUMBER: ${{ inputs.pr_number }}
           HEAD_SHA: ${{ inputs.head_sha }}
           COORD_RUN_ID: ${{ github.run_id }}
+          # '1': the batches wait for this run's zone builds + seed themselves.
+          AWAIT_BUILD: ${{ steps.early.outputs.early == 'true' && '1' || '' }}
           # Unique per coordinator run+attempt — this is what a batch's
           # run-name embeds and what the wait matches on.
           CORRELATION: ${{ github.run_id }}-${{ github.run_attempt }}
