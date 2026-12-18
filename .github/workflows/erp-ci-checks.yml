@@ -38,21 +38,25 @@ on:
       gates_shards:
         description: 'Shards for the repo gates (scripts/ci/checks/plan.mjs GATES). Capped at the gate count. Neither caller passes it, so PR CI and the deploy gate run the same split.'
         type: number
-        default: 2
+        default: 4
       lint_shards:
         description: 'Shards for ESLint (root config split by workspace directory, plus each workspace lint:js). Capped at the unit count.'
         type: number
-        default: 2
+        default: 3
       typecheck_shards:
         description: 'Shards for typecheck (one unit per workspace package with a typecheck script). Capped at the package count.'
         type: number
-        default: 4
+        default: 8
       test_shards:
         description: 'Shards for Vitest (one unit per workspace package with a test script). Capped at the package count.'
         type: number
-        default: 6
+        default: 10
       e2e_changed_only:
-        description: 'Scope e2e to the changed service''s specs (broad/shared change → full suite, nothing relevant → skip). NOBODY passes true any more: PR CI stopped scoping in #3722 because a PR could be green while the suite was red, and the deploy gate always ran full. Kept because the scoping logic below is still the right tool if a caller ever needs it. See scripts/ci/e2e/plan.sh.'
+        description: 'Scope e2e to the changed service''s specs (broad/shared change → full suite, nothing relevant → skip). PR CI passes true on a PR run (decided 2026-12-18); the deploy gate keeps false, so every staging batch and every release runs the full suite. See scripts/ci/e2e/plan.sh.'
+        type: boolean
+        default: false
+      checks_scoped:
+        description: 'Run only the check units the PR can reach — gates whose inputs it touched, its workspaces'' lint, the packages it can reach for typecheck and Vitest, the shell suites it names — on as many shards as that work needs (scripts/ci/checks/plan.mjs scope / bash-tests, forwarded to the batches as CHECKS_SCOPE / BASH_TESTS_SCOPE). PR CI passes true on a PR run; the deploy gate keeps false. Only on a refs/pull/ ref.'
         type: boolean
         default: false
       run_native:
@@ -354,25 +358,50 @@ jobs:
           TYPECHECK_SHARDS: ${{ inputs.typecheck_shards }}
           TEST_SHARDS: ${{ inputs.test_shards }}
           RERUN: ${{ inputs.rerun }}
+          SCOPED: ${{ inputs.checks_scoped && startsWith(inputs.checkout_ref, 'refs/pull/') }}
         run: |
           set -euo pipefail
           if [ ! -f scripts/ci/checks/plan.mjs ]; then
             echo "::error::scripts/ci/checks/plan.mjs is missing on this ref — rebase the PR onto main."
             exit 1
           fi
+          # The check units this PR can reach, per suite, as JSON (HEAD^1 = the base side of the
+          # merge ref). `all`, an empty answer or a planner that fails runs every unit.
+          CHECKS_SCOPE=""
+          if [ "$SCOPED" = true ]; then
+            S="$(node scripts/ci/checks/plan.mjs scope HEAD^1 2>/dev/null || echo all)"
+            [ "$S" = all ] || CHECKS_SCOPE="$S"
+          fi
+          export CHECKS_SCOPE
+          echo "scope=$CHECKS_SCOPE" >> "$GITHUB_OUTPUT"
+          # The shell suites the gates shards run: `-` = none, empty = all of them. `units`
+          # reads it too, to size the gates by the suites kept.
+          BASH_TESTS_SCOPE=""
+          if [ "$SCOPED" = true ]; then
+            B="$(node scripts/ci/checks/plan.mjs bash-tests HEAD^1 2>/dev/null || echo all)"
+            [ "$B" = all ] || BASH_TESTS_SCOPE="${B:--}"
+          fi
+          export BASH_TESTS_SCOPE
+          echo "bash_scope=$BASH_TESTS_SCOPE" >> "$GITHUB_OUTPUT"
+          echo "▶ shell suites: ${BASH_TESTS_SCOPE:-all}" >&2
+          echo "▶ check scope: ${CHECKS_SCOPE:-all}" >&2
           UNITS="$(node scripts/ci/checks/plan.mjs units \
             "gates=$GATES_SHARDS" "lint=$LINT_SHARDS" \
             "typecheck=$TYPECHECK_SHARDS" "test=$TEST_SHARDS")"
           # A failed-only run (inputs.rerun, scripts/ci/rerun.mjs): only the Vitest shards holding the
           # packages that failed last time or whose tests changed; gates, lint and typecheck run in full.
-          SKIP_TEST=false
           if [ -n "${RERUN:-}" ] && [ -f scripts/ci/rerun.mjs ]; then
             OUT="$(RERUN="$RERUN" node scripts/ci/rerun.mjs checks-units "$UNITS" || true)"
             NEW="$(printf '%s\n' "$OUT" | sed -n 's/^units=//p')"
             [ -z "$NEW" ] || UNITS="$NEW"
-            if printf '%s\n' "$OUT" | grep -qx 'skip_test=true'; then SKIP_TEST=true; fi
           fi
-          echo "skip_test=$SKIP_TEST" >> "$GITHUB_OUTPUT"
+          # A suite with no planned unit (a scope that reaches none, a rerun that drops Vitest)
+          # dispatched nothing: nothing to run is a pass.
+          SKIPPED=""
+          for s in gates lint typecheck test; do
+            case " $UNITS " in *" $s:"*) ;; *) SKIPPED="$SKIPPED $s" ;; esac
+          done
+          echo "skipped=${SKIPPED# }" >> "$GITHUB_OUTPUT"
           # The packages each dispatched Vitest token runs: the report records a red shard by its
           # packages (scripts/ci/rerun.mjs), since a token names other packages once main moves.
           # Best-effort: `{}` on any failure.
@@ -404,13 +433,17 @@ jobs:
           PAT_POOL: ${{ secrets.PAT_TOKEN_POOL }}
           SUITE: checks
           CHECK_UNITS: ${{ steps.plan.outputs.units }}
+          # Rides to every batch in ctx.checks_scope, so its `commands test i/N` splits the same packages.
+          CHECKS_SCOPE: ${{ steps.plan.outputs.scope }}
+          # …and ctx.bash_tests, the shell suites its gates shards run.
+          BASH_TESTS_SCOPE: ${{ steps.plan.outputs.bash_scope }}
           SELF: ${{ github.repository }}
           FLEET: ${{ inputs.fleet }}
           CHECKOUT_REF: ${{ steps.pin.outputs.sha }}
           PR_NUMBER: ${{ inputs.pr_number }}
           HEAD_SHA: ${{ inputs.head_sha }}
           CORRELATION: ${{ github.run_id }}-${{ github.run_attempt }}
-          # Per-host cap. 14 default units over 8 lands on two hosts, leaving
+          # Per-host cap. A full run's 25 units over 8 lands on four hosts, leaving
           # the rest of the fleet to the e2e shards that dispatch minutes later.
           WORKER_SLOTS: '8'
           # TIMEOUT_S bounds the whole step (inside the job's timeout-minutes);
@@ -461,7 +494,7 @@ jobs:
           R_TYPECHECK: ${{ steps.collect.outputs.result_typecheck }}
           R_TEST: ${{ steps.collect.outputs.result_test }}
           WEB: ${{ steps.native.outputs.web }}
-          SKIP_TEST: ${{ steps.plan.outputs.skip_test }}
+          SKIPPED: ${{ steps.plan.outputs.skipped }}
         run: |
           set -euo pipefail
           # Anything but a literal `success` is red — including an empty value
@@ -471,8 +504,8 @@ jobs:
             var="R_$(printf '%s' "$s" | tr '[:lower:]' '[:upper:]')"
             v="${!var:-}"
             [ "${WEB:-}" = false ] && v=success
-            # A failed-only run whose Vitest passed last time dispatched no Vitest shard.
-            if [ "$s" = test ] && [ "${SKIP_TEST:-}" = true ]; then v=success; fi
+            # A suite the plan gave no unit (scope or failed-only rerun) dispatched nothing.
+            case " ${SKIPPED:-} " in *" $s "*) v=success ;; esac
             [ "$v" = success ] || v=failure
             echo "$s=$v" >> "$GITHUB_OUTPUT"
             echo "▶ $s: $v" >&2
@@ -682,37 +715,18 @@ jobs:
               echo "shards=[]"  >> "$GITHUB_OUTPUT"
               echo "total=0"    >> "$GITHUB_OUTPUT" ;;
             scoped)
-              # A scoped run USED to be pinned to exactly one shard, on the
-              # assumption that "a handful of specs doesn't need 12 stacks".
-              # That assumption does not hold: scripts/ci/e2e/plan.sh emits spec
-              # DIRECTORIES as well as files, and the directories are uneven.
-              # It used to be far worse — `sourcing` mapped to a single
-              # 232-spec `scpms` folder shared by four zones — but even now
-              # apps/web/zones/procurement/e2e is ~99 specs against apps/web/zones/mail/e2e's 1,
-              # and the big ones ran serially in ONE job, so the most common
-              # kind of PR in this repo got the slowest possible e2e.
-              #
-              # Size the matrix to the number of specs actually selected, at
-              # the same ~25-specs-per-shard density the full run uses (467
-              # specs / 18 shards). Capped at 8 so a scoped run still leaves
-              # room in the org's 20-job budget for the rest of the graph.
-              SPEC_COUNT=0
-              for t in $TARGETS; do
-                if [ -d "$t" ]; then
-                  n=$(find "$t" -name '*.spec.ts' -type f | wc -l)
-                else
-                  n=1
-                fi
-                SPEC_COUNT=$(( SPEC_COUNT + n ))
-              done
-              N=$(( (SPEC_COUNT + 24) / 25 ))
-              [ "$N" -lt 1 ] && N=1
-              [ "$N" -gt 8 ] && N=8
+              # Sized by MEASURED duration (scripts/ci/e2e/durations.json) over only the
+              # selected specs, at a short mean shard (shard-files.mjs SCOPED_TARGET_MIN), so
+              # a big zone gets as many shards as it needs — the old ~25-specs-a-shard cap of
+              # 8 ran quotation's ~110 spec-minutes on 8 shards, slower than the full suite.
+              # The batch packs the files by the same table (shard-files.mjs plan).
+              read -ra T <<< "$TARGETS"
+              N="$(node scripts/ci/e2e/shard-files.mjs count --min 1 "${T[@]}")" || N=8
               SHARDS=$(seq 1 "$N" | jq -R 'tonumber' | jq -cs '.')
               echo "run=true"      >> "$GITHUB_OUTPUT"
               echo "shards=$SHARDS" >> "$GITHUB_OUTPUT"
               echo "total=$N"       >> "$GITHUB_OUTPUT"
-              echo "▶ scoped: $SPEC_COUNT spec files → $N shard(s)" >&2 ;;
+              echo "▶ scoped: $N shard(s)" >&2 ;;
             *)
               # The measured suite sets the count (#12865); e2e_shards is the floor. A ref
               # older than `count` keeps the floor.

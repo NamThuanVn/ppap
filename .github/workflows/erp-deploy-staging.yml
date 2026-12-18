@@ -1,6 +1,7 @@
 name: ERP · Deploy · Staging
 
-# Triggered cross-repo from NamThuanVn/erp-namthuan after CI passes on main.
+# Triggered cross-repo by the fleet hub, one deploy per batch of merges to main
+# (apis/worklog services/staging-batch.ts). Runs the FULL CI gate first.
 # `workflow_dispatch` is the manual escape hatch (smoke tests, hand re-runs).
 # All deploy logic lives in deploy.yml (reusable workflow_call); this file is
 # just the trigger + per-env inputs. See docs/engineering/platform/ppap.md for the architecture.
@@ -70,16 +71,34 @@ jobs:
       deployment_id: ${{ github.event.client_payload.deployment_id }}
       commit_sha: ${{ github.event.client_payload.sha }}
       status_context: deploy-staging
-      # Skip the pre-deploy CI gate entirely on staging — the source PR already
-      # ran the full CI (biome/typecheck/lint/vitest + e2e) on refs/pull/N/merge
-      # (= main + PR) before it could merge, so re-checking the same code on the
-      # auto-deploy is redundant; staging goes straight to build/deploy. Production
-      # keeps the gate (defaults true) to re-validate on the release tag.
-      # run_e2e_gate is moot while run_ci_gate=false (the gate doesn't run), but
-      # kept explicit so flipping run_ci_gate back on restores the e2e-skip intent.
-      run_ci_gate: false
-      run_e2e_gate: false
+      # The FULL CI gate, e2e included, before every staging build (decided 2026-12-18).
+      # PR CI runs only the tests a change can reach (erp-ci-pr.yml), so this is the
+      # first full run over the batch of merges the hub deploys (STAGING_DEPLOY_BATCH,
+      # default 10). A red gate deploys nothing and the `rescue` job below fixes it.
+      run_ci_gate: true
+      run_e2e_gate: true
     secrets:
       PAT_TOKEN_POOL: ${{ secrets.PAT_TOKEN_POOL }}
       FLEET_APP_ID: ${{ secrets.FLEET_APP_ID }}
       FLEET_APP_PRIVATE_KEY: ${{ secrets.FLEET_APP_PRIVATE_KEY }}
+
+  # A hub batch deploy that fails starts erp-deploy-rescue.yml (environment=staging):
+  # a headless session finds the merge that broke the gate and lands the fix; the hub
+  # redeploys on its next trigger. Only the hub's repository_dispatch — a manual run
+  # (a human, or the production rescue's own staging step) gets no rescue.
+  rescue:
+    needs: [deploy]
+    if: ${{ !cancelled() && needs.deploy.result == 'failure' && github.event_name == 'repository_dispatch' }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Dispatch the deploy rescue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.client_payload.sha }}
+        run: |
+          set -euo pipefail
+          gh workflow run erp-deploy-rescue.yml -R "$GITHUB_REPOSITORY" \
+            -f run_id="$GITHUB_RUN_ID" -f tag="${SHA:0:10}" -f round=1 -f environment=staging
+          echo "::notice::staging deploy of ${SHA:0:10} failed — dispatched the staging deploy rescue"

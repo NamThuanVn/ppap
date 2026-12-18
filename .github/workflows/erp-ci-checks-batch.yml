@@ -332,6 +332,11 @@ jobs:
         env:
           SUITE: ${{ matrix.unit.suite }}
           SHARD: ${{ matrix.unit.shard }}
+          # A PR's Vitest scope (scripts/ci/checks/plan.mjs scope): the coordinator planned the
+          # test shards over these packages only, so this shard must split the same list.
+          CHECKS_SCOPE: ${{ github.event.client_payload.ctx.checks_scope }}
+          # …and the shell suites a gates shard runs (`-` = none, empty = all).
+          BASH_TESTS_SCOPE: ${{ github.event.client_payload.ctx.bash_tests }}
           # The token step exports these for the job (GitHub App mode,
           # ppap-github-app.md). The suites under test must run in pool mode
           # whatever the job authenticates as, and the PR's own test harness
