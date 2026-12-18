@@ -1,18 +1,23 @@
-name: ERP · E2E durations
+name: ERP · Shard tables
 
-# Daily refresh of scripts/ci/e2e/durations.json, the table the e2e shard planner packs
-# spec files by (issue #12863). `shard-files.mjs refresh` measures the newest green,
-# complete, full e2e run (a production release or a PR merged to main) and MERGES its
-# timings into the table; when the file changed this job opens an `auto-merge` PR from an
-# agent/chore/e2e-durations-<date> branch. Skips while such a PR is still open.
+# Daily refresh of every table CI packs shards by, so the shards of a suite finish together:
+#   scripts/ci/e2e/durations.json   seconds per spec file (issue #12863)
+#   scripts/ci/e2e/routes.json      the pages each spec visits (PR e2e picks specs by them)
+#   scripts/ci/checks/weights.json  seconds per check unit: gate, lint, typecheck, Vitest
+# `shard-files.mjs refresh` measures the newest green, complete, full e2e run and
+# `checks/measure.mjs refresh` the newest full checks run of a deploy; each MERGES its
+# numbers into its table. When a table changed, the job pushes them to ONE branch,
+# agent/chore/shard-tables, and opens its `auto-merge` PR, or refreshes the one already
+# open. It used to skip while its PR was open, and a PR whose CI went red then held the
+# e2e table for days (#13260, 2026-12-15 to 18) while the checks table was measured by hand.
 #
-# Dispatched once a day by the heartbeat (job `e2e-durations` in erp-race-calendar.json).
+# Dispatched once a day by the heartbeat (job `shard-tables` in erp-race-calendar.json).
 # LIGHT bootstrap like erp-hot-files.yml: Node built-ins plus `gh`, so no `pnpm install`.
 #
 # Filename is deliberately NOT erp-ci-*.yml → the sync mirrors it to
 # NamThuanVn/ppap only, never to the CI fleet.
 
-run-name: ERP · E2E durations
+run-name: ERP · Shard tables
 
 on:
   workflow_dispatch:
@@ -21,11 +26,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: e2e-durations
+  group: shard-tables
   cancel-in-progress: false
 
 jobs:
-  e2e-durations:
+  shard-tables:
     name: Refresh + open PR
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -123,22 +128,30 @@ jobs:
           fetch-depth: 1
           persist-credentials: true
 
-      - name: Refresh durations
+      # Each table on its own: one that cannot be measured today must not hold the others.
+      - name: Refresh the e2e tables
         env:
           GH_TOKEN: ${{ env.RESOLVED_PAT }}
         run: |
           set -o pipefail
-          node scripts/ci/e2e/shard-files.mjs refresh 2>&1 | tee refresh.log
+          node scripts/ci/e2e/shard-files.mjs refresh 2>&1 | tee -a refresh.log ||
+            echo "::warning::e2e tables not refreshed"
 
-      - name: Open PR
+      - name: Refresh the checks weights
+        env:
+          GH_TOKEN: ${{ env.RESOLVED_PAT }}
+        run: |
+          set -o pipefail
+          node scripts/ci/checks/measure.mjs refresh 2>&1 | tee -a refresh.log ||
+            echo "::warning::checks weights not refreshed"
+
+      - name: Open or refresh the PR
         env:
           GH_TOKEN: ${{ env.RESOLVED_PAT }}
         run: |
           set -euo pipefail
-          # routes.json rides along: the pages each spec visits, from the same run's logs.
-          git diff --quiet -- scripts/ci/e2e/durations.json scripts/ci/e2e/routes.json && { echo "durations.json and routes.json unchanged"; exit 0; }
-          OPEN=$(gh pr list -R NamThuanVn/erp-namthuan --state open --search 'head:agent/chore/e2e-durations' --json headRefName --jq '[.[] | select(.headRefName | startswith("agent/chore/e2e-durations"))] | length')
-          [ "$OPEN" = 0 ] || { echo "an e2e-durations PR is already open — skipping"; exit 0; }
+          TABLES=(scripts/ci/e2e/durations.json scripts/ci/e2e/routes.json scripts/ci/checks/weights.json)
+          git diff --quiet -- "${TABLES[@]}" && { echo "every shard table unchanged"; exit 0; }
           if [ "${FLEET_AUTH_MODE:-}" = app ]; then
             LOGIN='namthuan-erp-fleet[bot]'
             git config user.name "$LOGIN"
@@ -148,15 +161,20 @@ jobs:
             git config user.name "$LOGIN"
             git config user.email "${LOGIN}@users.noreply.github.com"
           fi
-          B="agent/chore/e2e-durations-$(date -u +%Y%m%d)"
-          LINE=$(grep -E '^refreshed from ' refresh.log | head -1)
-          SRC=$(sed -nE 's/^refreshed from (.*) \([0-9]+ batch runs\)$/\1/p' refresh.log)
+          # One branch, rebuilt on today's main: an open PR from an earlier day is overwritten,
+          # never waited on.
+          B=agent/chore/shard-tables
           git switch -c "$B"
-          git commit -am "chore(ci): refresh e2e shard durations"
-          git push origin "$B"
-          gh pr create -R NamThuanVn/erp-namthuan --base main --head "$B" --label auto-merge \
-            --title "chore(ci): refresh e2e shard durations from $SRC" \
-            --body "$LINE"$'\n\n'"Automated by erp-e2e-durations.yml (${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})."
+          git commit -m "chore(ci): refresh the shard tables" -- "${TABLES[@]}"
+          git push --force origin "$B"
+          BODY="$(grep -E '^refreshed |::notice::' refresh.log || true)"$'\n\n'"Automated by erp-shard-tables.yml (${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})."
+          PR=$(gh pr list -R NamThuanVn/erp-namthuan --state open --head "$B" --json number --jq '.[0].number // empty')
+          if [ -n "$PR" ]; then
+            gh pr edit "$PR" -R NamThuanVn/erp-namthuan --body "$BODY"
+          else
+            gh pr create -R NamThuanVn/erp-namthuan --base main --head "$B" --label auto-merge \
+              --title "chore(ci): refresh the shard tables" --body "$BODY"
+          fi
 
       - name: GitHub calls (NT / PAT)
         if: always()

@@ -67,8 +67,8 @@
       "inputs": {}
     },
     {
-      "id": "e2e-durations",
-      "workflow": "erp-e2e-durations.yml",
+      "id": "shard-tables",
+      "workflow": "erp-shard-tables.yml",
       "enabled": true,
       "mode": "slot",
       "start": "0300",
