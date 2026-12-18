@@ -28,7 +28,9 @@ name: ERP · Deploy · Rescue
 #
 # Filename is deliberately NOT erp-ci-*.yml → mirrored to NamThuanVn/ppap only.
 # See docs/engineering/platform/ppap.md § Deploy rescue.
-run-name: "ERP · Deploy rescue · ${{ inputs.environment || 'production' }} · ${{ inputs.tag }} · round ${{ inputs.round }}"
+# The production title is read by the worklog cockpit (parseRescueTitle, packages/api-types) and
+# must not change; a staging rescue is named apart so the cockpit leaves it off the production road.
+run-name: "ERP · ${{ inputs.environment == 'staging' && 'Staging rescue' || 'Deploy rescue' }} · ${{ inputs.tag }} · round ${{ inputs.round }}"
 
 on:
   workflow_dispatch:
