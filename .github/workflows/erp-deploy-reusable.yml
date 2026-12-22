@@ -459,8 +459,9 @@ jobs:
       # biome/typecheck/lint/vitest ALWAYS run here regardless — they re-validate
       # on the actual deploy ref (sha for staging, refs/tags/<tag> for
       # production) to catch admin-bypassed merges + post-merge drift before
-      # infra touches Cloudflare. A failing job fails ci-gate, which blocks
-      # tf-outputs — and with it the builds + deploy (needs: [ci-gate]).
+      # infra touches Cloudflare. The builds run IN PARALLEL with this gate (it
+      # saves the 5–8 min they used to wait); only `deploy` needs it, so a failing
+      # job fails ci-gate and blocks the deploy — nothing reaches Cloudflare.
       run_e2e: ${{ inputs.run_e2e_gate }}
       # Forwarded so the production gate's e2e — and its gates / lint /
       # typecheck / Vitest shards, which fan out the same way — spread across
@@ -502,10 +503,10 @@ jobs:
   # ───────────────────────────────────────────────────────────────────────────
   tf-outputs:
     name: 2 · Infra · Terraform outputs (read)
-    needs: [ci-gate, changes]
-    # Run when the gate PASSED or was SKIPPED (staging, run_ci_gate=false); only a
-    # genuine gate FAILURE (or cancel) blocks the deploy. Without `always()` a
-    # skipped `needs` would skip this job too.
+    # Does NOT wait for ci-gate: the builds run in parallel with it and the gate
+    # is enforced on `deploy` instead. (The cold-start apply below can therefore
+    # run before the gate is green — only on a state-less workspace.)
+    needs: [changes]
     #
     # Skipped entirely when the plan selected nothing (tooling/docs/test-only
     # merge): there is no artifact to deploy, so there is nothing to provision
@@ -515,7 +516,6 @@ jobs:
     # sail through a bare `!= 'true'` test and build off a broken plan.
     if: >-
       ${{ always()
-          && needs.ci-gate.result != 'failure' && needs.ci-gate.result != 'cancelled'
           && needs.changes.result == 'success'
           && needs.changes.outputs.nothing_to_deploy != 'true' }}
     runs-on: ubuntu-latest
@@ -702,6 +702,15 @@ jobs:
           path: terraform/tf-outputs.json
           retention-days: 1
 
+      # A red build cancels the WHOLE run, CI gate included: the deploy is lost
+      # anyway and a build failure is never rescued (deploy-rescue.mjs rescues
+      # only the CI gate), so its e2e would only burn runners. report-deployment
+      # still posts the failure. (A red gate cancels nothing: the builds are done
+      # by then — ~5 min against the gate's ~25.)
+      - name: Red build → cancel the run
+        if: failure()
+        run: gh run cancel "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" || echo "::warning::could not cancel run $GITHUB_RUN_ID"
+
       # The job's GitHub calls per token as ONE greppable log line (scripts/ci/ppap/fleet-token.sh
       # calls-report) — ranks which jobs burn the NT App's 5,000/h. App mode only; never fails.
       - name: GitHub calls (NT / PAT)
@@ -876,6 +885,11 @@ jobs:
           path: worker-${{ matrix.service }}.tar
           retention-days: 1
           compression-level: 0
+
+      # Same as in tf-outputs: a red build cancels the whole run.
+      - name: Red build → cancel the run
+        if: failure()
+        run: gh run cancel "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" || echo "::warning::could not cancel run $GITHUB_RUN_ID"
 
       # The job's GitHub calls per token as ONE greppable log line (scripts/ci/ppap/fleet-token.sh
       # calls-report) — ranks which jobs burn the NT App's 5,000/h. App mode only; never fails.
@@ -1122,6 +1136,11 @@ jobs:
           retention-days: 1
           compression-level: 0
 
+      # Same as in tf-outputs: a red build cancels the whole run.
+      - name: Red build → cancel the run
+        if: failure()
+        run: gh run cancel "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" || echo "::warning::could not cancel run $GITHUB_RUN_ID"
+
       # The job's GitHub calls per token as ONE greppable log line (scripts/ci/ppap/fleet-token.sh
       # calls-report) — ranks which jobs burn the NT App's 5,000/h. App mode only; never fails.
       - name: GitHub calls (NT / PAT)
@@ -1162,9 +1181,11 @@ jobs:
   # ───────────────────────────────────────────────────────────────────────────
   deploy:
     name: 5 · Deploy · Terraform apply + all workers + zones (ordered)
-    needs: [changes, tf-outputs, build-workers, build-zones]
-    # The implicit `success()` check spans the whole transitive `needs` closure,
-    # which includes the (skipped-on-staging) ci-gate — so a skipped gate would
+    # ci-gate is here (not upstream of the builds) so test and build run in
+    # parallel and deploy starts once BOTH are green.
+    needs: [changes, ci-gate, tf-outputs, build-workers, build-zones]
+    # The implicit `success()` check spans the whole `needs` closure, which
+    # includes ci-gate (skipped when run_ci_gate=false) — so a skipped gate would
     # skip this job too. `!cancelled() && !failure()` runs on success-OR-skipped
     # ancestors while still blocking on a genuine upstream failure/cancel.
     # `nothing_to_deploy` skips the job outright: every tier's own gate would
@@ -1692,8 +1713,15 @@ jobs:
     # (superseded staging deploy — expected, not an error) skips reporting
     # entirely — its pending GitHub Deployment is
     # auto-marked inactive when the superseding deploy posts `success`.
-    needs: [changes, ci-gate, build-workers, build-zones, deploy]
-    if: ${{ !cancelled() }}
+    #
+    # A run cancelled by a red build ("Red build → cancel the run") still reports:
+    # that build's `failure` result lets this job through the cancel.
+    needs: [changes, ci-gate, tf-outputs, build-workers, build-zones, deploy]
+    if: >-
+      ${{ !cancelled()
+          || needs.tf-outputs.result == 'failure'
+          || needs.build-workers.result == 'failure'
+          || needs.build-zones.result == 'failure' }}
     runs-on: ubuntu-latest
     steps:
       # PAT pool: pick whichever pooled account still has REST quota. ONE account's
