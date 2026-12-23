@@ -16,7 +16,7 @@ on:
         type: string
         required: true
       e2e_shards:
-        description: 'MINIMUM number of parallel Playwright shards for a full run. The e2e-plan job raises it to ceil(sum(scripts/ci/e2e/durations.json) / 12 min), capped at 120, so the mean shard stays well under the 22-min globalTimeout as the suite grows (#12865); it warns when the planned mean passes 16 min. 64 = 6 workers (5 x 12 + 4) at the default WORKER_SLOTS on an idle fleet, more workers with smaller batches on a busy one. Raised from 48 when the Playwright count-based split left the slowest (sourcing) shard at 21-23 min against the 22-min globalTimeout (production deploy 44224150620). Both PR CI and the deploy gate inherit it.'
+        description: 'MINIMUM number of parallel Playwright shards for a full run. The e2e-plan job raises it to ceil(sum(scripts/ci/e2e/durations.json) / 10 min), capped at 120, so the mean shard stays well under the 22-min globalTimeout as the suite grows (#12865); it warns when the planned mean passes 16 min. 64 = 6 workers (5 x 12 + 4) at the default WORKER_SLOTS on an idle fleet, more workers with smaller batches on a busy one. Raised from 48 when the Playwright count-based split left the slowest (sourcing) shard at 21-23 min against the 22-min globalTimeout (production deploy 44224150620). Both PR CI and the deploy gate inherit it.'
         type: number
         default: 64
       fleet:
