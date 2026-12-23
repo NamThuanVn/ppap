@@ -124,9 +124,13 @@ jobs:
       - id: pick
         env:
           SELECTION: ${{ inputs.platforms || 'all' }}
+          MACOS_PAUSED: ${{ vars.MACOS_PAUSED }}
         run: |
           set -euo pipefail
-          if [ "$SELECTION" = all ]; then
+          if [ "$SELECTION" = all ] && [ "${MACOS_PAUSED:-}" = true ]; then
+            # MACOS_PAUSED (repo variable): GitHub is short on macOS runners — boot without macOS.
+            os='["ubuntu-latest","windows-latest"]'
+          elif [ "$SELECTION" = all ]; then
             os='["ubuntu-latest","macos-latest","windows-latest"]'
           else
             os="[\"$SELECTION\"]"

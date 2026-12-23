@@ -666,7 +666,8 @@ jobs:
           # `eligible` is web; native items count apart (platform:ios /
           # platform:android, claim/claimable.mjs platformOf). One shared cap.
           WEB: ${{ steps.count.outputs.eligible || '0' }}
-          IOS: ${{ steps.count.outputs.eligible_ios || '0' }}
+          # MACOS_PAUSED (repo variable, 'true' = paused): GitHub is not handing out xcode-27 runners — send no iOS lane until it does.
+          IOS: ${{ vars.MACOS_PAUSED != 'true' && steps.count.outputs.eligible_ios || '0' }}
           ANDROID: ${{ steps.count.outputs.eligible_android || '0' }}
           CRITICAL: ${{ steps.count.outputs.critical }}
         run: |

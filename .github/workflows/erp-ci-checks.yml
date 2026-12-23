@@ -1876,7 +1876,8 @@ jobs:
   native-ios:
     name: 1 · CI · Mobile (iOS)
     needs: native-plan
-    if: ${{ needs.native-plan.outputs.ios == 'true' }}
+    # MACOS_PAUSED (repo variable, 'true' = paused): GitHub is not handing out xcode-27 runners — skip iOS until it does.
+    if: ${{ needs.native-plan.outputs.ios == 'true' && vars.MACOS_PAUSED != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     outputs:
@@ -2211,7 +2212,8 @@ jobs:
           PLAN: ${{ needs.native-plan.result }}
           WANT_GATES: ${{ needs.native-plan.outputs.web == 'false' && startsWith(inputs.checkout_ref, 'refs/pull/') }}
           GOT_GATES: ${{ needs.native-gates.result }}
-          WANT_IOS: ${{ needs.native-plan.outputs.ios }}
+          # A paused iOS (MACOS_PAUSED, native-ios) is expected to be skipped.
+          WANT_IOS: ${{ vars.MACOS_PAUSED != 'true' && needs.native-plan.outputs.ios || 'false' }}
           WANT_ANDROID: ${{ needs.native-plan.outputs.android }}
           GOT_IOS: ${{ needs.native-ios.result }}
           GOT_ANDROID: ${{ needs.native-android.result }}

@@ -198,7 +198,8 @@ jobs:
   ios:
     name: iOS → TestFlight
     needs: plan
-    if: needs.plan.outputs.ios == 'true'
+    # MACOS_PAUSED (repo variable, 'true' = paused): GitHub is not handing out xcode-27 runners — skip iOS until it does.
+    if: needs.plan.outputs.ios == 'true' && vars.MACOS_PAUSED != 'true'
     # xcode-27: the runner image with Xcode 27 (iOS 27 SDK); macos-26 has only Xcode 26. App Store
     # uploads need the iOS 27 SDK from April 2027 (ITMS-90725).
     runs-on: xcode-27

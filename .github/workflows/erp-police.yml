@@ -726,9 +726,12 @@ jobs:
           ANDROID_SITES: ${{ steps.native.outputs.android_count }}
           ANDROID_OPEN_PR: ${{ steps.native_guard.outputs.android_open_pr }}
           ANDROID_OPEN_BRANCH: ${{ steps.native_guard.outputs.android_open_branch }}
+          MACOS_PAUSED: ${{ vars.MACOS_PAUSED }}
         run: |
           set -uo pipefail
           M=$(node scripts/ci/police-matrix.mjs) || M='[]'
+          # MACOS_PAUSED (repo variable, 'true' = paused): GitHub is not handing out xcode-27 runners — no iOS hunter until it does.
+          [ "${MACOS_PAUSED:-}" = true ] && M=$(jq -c 'map(select(.platform != "ios"))' <<<"$M")
           echo "kill_matrix=$M" >> "$GITHUB_OUTPUT"
           echo "▶ kill matrix: $M"
 
