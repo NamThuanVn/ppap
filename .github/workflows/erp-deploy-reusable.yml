@@ -1512,7 +1512,9 @@ jobs:
       - name: Deploy monitor (tail logs)
         if: ${{ contains(fromJSON(needs.changes.outputs.workers), 'monitor') }}
         run: |
-          pnpm --filter @namthuanvn/monitor --if-present db:migrate:remote
+          # scripts/ci/d1-migrate.sh retries D1's 7429 overload; a release tag cut before it existed has no copy, so run the bare command.
+          d1m() { if [ -f scripts/ci/d1-migrate.sh ]; then bash scripts/ci/d1-migrate.sh "$@"; else "$@"; fi; }
+          d1m pnpm --filter @namthuanvn/monitor --if-present db:migrate:remote
           pnpm --filter @namthuanvn/monitor exec wrangler deploy dist/index.js --no-bundle --var "SENTRY_RELEASE:${{ steps.sha.outputs.value }}" --var "APP_VERSION:${{ needs.changes.outputs.app_version }}"
 
       # Leaves (tier 1) — independent of one another, so deploy concurrently.
@@ -1526,6 +1528,8 @@ jobs:
         run: |
           set -uo pipefail
           SHA='${{ steps.sha.outputs.value }}'
+          # scripts/ci/d1-migrate.sh retries D1's 7429 overload; a release tag cut before it existed has no copy, so run the bare command.
+          d1m() { if [ -f scripts/ci/d1-migrate.sh ]; then bash scripts/ci/d1-migrate.sh "$@"; else "$@"; fi; }
           pids=""
           # The hardcoded list fixes tier membership + order; each member deploys
           # only if it's in the changed set (WORKERS). Empty set → deploys nothing.
@@ -1533,7 +1537,7 @@ jobs:
             case " $WORKERS " in *" $svc "*) ;; *) continue ;; esac
             (
               set -e
-              pnpm --filter "@namthuanvn/$svc" --if-present db:migrate:remote
+              d1m pnpm --filter "@namthuanvn/$svc" --if-present db:migrate:remote
               pnpm --filter "@namthuanvn/$svc" exec wrangler deploy dist/index.js --no-bundle --var "SENTRY_RELEASE:$SHA" --var "APP_VERSION:$APP_VERSION"
             ) > "/tmp/leaf-$svc.log" 2>&1 &
             pids="$pids $!:$svc"
@@ -1576,12 +1580,14 @@ jobs:
         run: |
           set -uo pipefail
           SHA='${{ steps.sha.outputs.value }}'
+          # scripts/ci/d1-migrate.sh retries D1's 7429 overload; a release tag cut before it existed has no copy, so run the bare command.
+          d1m() { if [ -f scripts/ci/d1-migrate.sh ]; then bash scripts/ci/d1-migrate.sh "$@"; else "$@"; fi; }
           pids=""
           for svc in orchestrator aggregator; do
             case " $WORKERS " in *" $svc "*) ;; *) continue ;; esac
             (
               set -e
-              pnpm --filter "@namthuanvn/$svc" --if-present db:migrate:remote
+              d1m pnpm --filter "@namthuanvn/$svc" --if-present db:migrate:remote
               pnpm --filter "@namthuanvn/$svc" exec wrangler deploy dist/index.js --no-bundle --var "SENTRY_RELEASE:$SHA" --var "APP_VERSION:$APP_VERSION"
             ) > "/tmp/tier15-$svc.log" 2>&1 &
             pids="$pids $!:$svc"
