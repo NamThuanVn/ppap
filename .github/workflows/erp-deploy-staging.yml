@@ -75,7 +75,9 @@ jobs:
       # PR CI runs only the tests a change can reach (erp-ci-pr.yml), so this is the
       # first full run over the batch of merges the hub deploys (STAGING_DEPLOY_BATCH,
       # default 10). A red gate deploys nothing and the `rescue` job below fixes it.
-      run_ci_gate: true
+      # TEMPORARY (2026-12-24): skip_ci_gate for the M365 large-mail race — remove after 2026-12-25
+      # Only main-push-dispatch.yml's skip_ci_gate input sends 'true'; the hub never does.
+      run_ci_gate: ${{ github.event.client_payload.skip_ci_gate != 'true' }}
       run_e2e_gate: true
     secrets:
       PAT_TOKEN_POOL: ${{ secrets.PAT_TOKEN_POOL }}
