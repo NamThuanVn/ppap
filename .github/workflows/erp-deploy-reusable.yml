@@ -1517,6 +1517,8 @@ jobs:
       # Migration runs BEFORE the wrangler deploy but monitor still deploys
       # BEFORE the leaves tier (its D1 is its own — see #4545 — the migration
       # here does not reorder monitor relative to any other worker).
+      # Migrate-then-upload is safe for additive migrations only: a destructive
+      # one ships alone in a later release (scripts/gate/shape/migration-contract.sh).
       - name: Deploy monitor (tail logs)
         if: ${{ contains(fromJSON(needs.changes.outputs.workers), 'monitor') }}
         run: |
