@@ -82,7 +82,7 @@ jobs:
       environment: production
       tf_workspace: namthuanvn-production
       domain: namthuan.co
-      api_url: https://namthuan.co/api
+      api_url: /api
       # The tagged commit when release.yml sent it, so every checkout in the deploy
       # graph takes a full sha and actions/checkout skips its hash-algorithm REST
       # call (one pooled-PAT call per job). A hand-run dispatch names only the tag.

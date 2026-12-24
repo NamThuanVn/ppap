@@ -54,7 +54,7 @@ jobs:
       environment: staging
       tf_workspace: namthuanvn-staging
       domain: namthuan.org
-      api_url: https://namthuan.org/api
+      api_url: /api
       checkout_ref: ${{ github.event.client_payload.sha || inputs.ref || 'main' }}
       # The automatic path (repository_dispatch deploy-staging) builds & deploys
       # only the workers/zones changed since the last SUCCESSFUL staging deploy
