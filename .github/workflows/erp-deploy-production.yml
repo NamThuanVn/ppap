@@ -95,6 +95,9 @@ jobs:
       # release.yml forwards PPAP_CI_REPOS so the gate's full-suite e2e fans out
       # instead of collapsing onto this repo's 14-shard fallback.
       fleet: ${{ github.event.client_payload.fleet || inputs.fleet }}
+      # The release's e2e runs only what changed since the last full-suite commit (the
+      # last staging deploy the tag descends from); a tag staging already deployed runs none.
+      e2e_since_last_full_run: true
     secrets:
       PAT_TOKEN_POOL: ${{ secrets.PAT_TOKEN_POOL }}
       FLEET_APP_ID: ${{ secrets.FLEET_APP_ID }}

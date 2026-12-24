@@ -52,9 +52,13 @@ on:
         type: number
         default: 10
       e2e_changed_only:
-        description: 'Scope e2e to the changed service''s specs (broad/shared change → full suite, nothing relevant → skip). PR CI passes true on a PR run (decided 2026-12-18); the deploy gate keeps false, so every staging batch and every release runs the full suite. See scripts/ci/e2e/plan.sh.'
+        description: 'Scope e2e to the changed service''s specs (broad/shared change → full suite, nothing relevant → skip). PR CI passes true on a PR run (decided 2026-12-18); the staging deploy gate keeps false, so every staging batch runs the full suite; the production gate passes true with e2e_base (decided 2026-12-24). See scripts/ci/e2e/plan.sh.'
         type: boolean
         default: false
+      e2e_base:
+        description: 'With e2e_changed_only: candidate diff bases, space-separated; the first that is an ancestor of the commit under test wins. Empty → HEAD^1 (the base parent of a PR merge ref). Any other value, even blank, is a candidate list: none an ancestor → full suite.'
+        type: string
+        default: ''
       checks_scoped:
         description: 'Run only the check units the PR can reach — gates whose inputs it touched, its workspaces'' lint, the packages it can reach for typecheck and Vitest, the shell suites it names — on as many shards as that work needs (scripts/ci/checks/plan.mjs scope / bash-tests, forwarded to the batches as CHECKS_SCOPE / BASH_TESTS_SCOPE). PR CI passes true on a PR run; the deploy gate keeps false. Only on a refs/pull/ ref.'
         type: boolean
@@ -530,9 +534,10 @@ jobs:
         run: command -v fleet-token >/dev/null 2>&1 && fleet-token calls-report || true
 
   # Plan the e2e run. Two responsibilities:
-  #   1. Decide SCOPE — when e2e_changed_only is true (PR CI), diff the PR
-  #      (HEAD^1..HEAD on refs/pull/N/merge) through scripts/ci/e2e/plan.sh:
-  #      full | scoped <specs> | skip. Otherwise (deploy gate) → full.
+  #   1. Decide SCOPE — when e2e_changed_only is true, diff through scripts/ci/e2e/plan.sh:
+  #      full | scoped <specs> | skip. PR CI diffs the PR (HEAD^1..HEAD on refs/pull/N/merge);
+  #      the production gate diffs from its e2e_base (the last full-suite commit). Otherwise
+  #      (the staging gate) → full.
   #   2. Fan the effective shard count into a JSON array (`[1,2,...,N]`) for the
   #      matrix via fromJSON — full → e2e_shards shards; scoped → 1 shard (a
   #      handful of specs doesn't need 12 stacks); skip → empty (matrix no-op).
@@ -702,6 +707,7 @@ jobs:
       - id: plan
         env:
           CHANGED_ONLY: ${{ inputs.e2e_changed_only }}
+          E2E_BASE: ${{ inputs.e2e_base }}
           TOTAL: ${{ inputs.e2e_shards }}
           # scripts/ci/native/scope.sh's e2e=false: a PR whose every changed file is mobile,
           # markdown, or CI/fleet/gate tooling the e2e chain never reads has nothing for e2e to test.
@@ -713,10 +719,23 @@ jobs:
           TARGETS=""
           if [ "$CHANGED_ONLY" = "true" ]; then
             # HEAD^1 on refs/pull/N/merge = the base (main); the diff to HEAD is
-            # exactly the PR's delta.
-            DECISION="$(E2E_PLAN_BASE=HEAD^1 bash scripts/ci/e2e/plan.sh)"
-            MODE="${DECISION%% *}"
-            TARGETS="${DECISION#"$MODE"}"; TARGETS="${TARGETS# }"
+            # exactly the PR's delta. The production gate names its bases instead:
+            # the first that HEAD descends from. None of them → BASE stays empty → full.
+            # Tested as raw `-n`: the gate always sends at least a space (two empty vars),
+            # which must mean "no base known → full", never fall back to HEAD^1.
+            BASE=HEAD^1
+            if [ -n "$E2E_BASE" ]; then
+              BASE=""
+              for c in $E2E_BASE; do
+                if git merge-base --is-ancestor "$c" HEAD 2>/dev/null; then BASE="$c"; break; fi
+              done
+              echo "▶ e2e base: ${BASE:-none of [$E2E_BASE] is an ancestor of HEAD → full}" >&2
+            fi
+            if [ -n "$BASE" ]; then
+              DECISION="$(E2E_PLAN_BASE="$BASE" bash scripts/ci/e2e/plan.sh)"
+              MODE="${DECISION%% *}"
+              TARGETS="${DECISION#"$MODE"}"; TARGETS="${TARGETS# }"
+            fi
           fi
           # A failed-only run (inputs.rerun, scripts/ci/rerun.mjs): the specs that failed or flaked last
           # time plus the specs this push changed; e2e that passed is skipped. `keep` = plan as above.

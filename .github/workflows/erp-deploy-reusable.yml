@@ -81,6 +81,11 @@ on:
         type: boolean
         required: false
         default: true
+      e2e_since_last_full_run:
+        description: 'Scope the gate''s e2e to what changed since a commit already tested: STAGING_LAST_DEPLOYED_SHA (every staging gate runs the full suite) when the deployed commit descends from it, else PRODUCTION_LAST_DEPLOYED_SHA (the last release); neither → full. Production passes true (decided 2026-12-24); staging keeps false, its full suite is the net under scoped PR CI.'
+        type: boolean
+        required: false
+        default: false
       run_ci_gate:
         description: 'Whether to run the pre-deploy CI gate (biome/typecheck/lint/vitest[/e2e]) at all. Staging passes false — the source PR already ran the full CI on refs/pull/N/merge before merge, so re-checking the same code on the auto-deploy is redundant; staging goes straight to build/deploy. Production keeps the default true (re-validates on the release tag).'
         type: boolean
@@ -463,6 +468,9 @@ jobs:
       # saves the 5–8 min they used to wait); only `deploy` needs it, so a failing
       # job fails ci-gate and blocks the deploy — nothing reaches Cloudflare.
       run_e2e: ${{ inputs.run_e2e_gate }}
+      # Production only (e2e_since_last_full_run): the diff from the last full-suite commit.
+      e2e_changed_only: ${{ inputs.e2e_since_last_full_run }}
+      e2e_base: ${{ inputs.e2e_since_last_full_run && format('{0} {1}', vars.STAGING_LAST_DEPLOYED_SHA, vars.PRODUCTION_LAST_DEPLOYED_SHA) || '' }}
       # Forwarded so the production gate's e2e — and its gates / lint /
       # typecheck / Vitest shards, which fan out the same way — spread across
       # the fleet like PR CI does. Before this it was empty here, so fanout found no pool, logged
