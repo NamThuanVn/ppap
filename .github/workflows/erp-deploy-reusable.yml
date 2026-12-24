@@ -87,7 +87,7 @@ on:
         required: false
         default: false
       run_ci_gate:
-        description: 'Whether to run the pre-deploy CI gate (biome/typecheck/lint/vitest[/e2e]) at all. Staging passes false — the source PR already ran the full CI on refs/pull/N/merge before merge, so re-checking the same code on the auto-deploy is redundant; staging goes straight to build/deploy. Production keeps the default true (re-validates on the release tag).'
+        description: 'Whether to run the pre-deploy CI gate (biome/typecheck/lint/vitest[/e2e]) at all. Staging passes true (every batch runs the full gate). Production passes false only when the release tag is the commit staging already deployed (its gate ran on that same commit), true otherwise.'
         type: boolean
         required: false
         default: true

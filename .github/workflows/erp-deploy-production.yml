@@ -98,6 +98,10 @@ jobs:
       # The release's e2e runs only what changed since the last full-suite commit (the
       # last staging deploy the tag descends from); a tag staging already deployed runs none.
       e2e_since_last_full_run: true
+      # A tag staging already deployed (release payload staged=true) skips the gate
+      # entirely: that staging gate ran every check and the full e2e on this commit.
+      # A hand-run dispatch names only the tag, so it keeps the gate.
+      run_ci_gate: ${{ github.event.client_payload.staged != 'true' }}
     secrets:
       PAT_TOKEN_POOL: ${{ secrets.PAT_TOKEN_POOL }}
       FLEET_APP_ID: ${{ secrets.FLEET_APP_ID }}

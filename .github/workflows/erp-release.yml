@@ -274,8 +274,12 @@ jobs:
           TITLE: ${{ steps.deploy.outputs.title }}
           FLEET: ${{ inputs.fleet || vars.PPAP_CI_REPOS }}
           RESCUE_ROUND: ${{ inputs.rescue_round }}
+          STAGING_SHA: ${{ vars.STAGING_LAST_DEPLOYED_SHA }}
         run: |
           set -euo pipefail
+          # The tag IS the last staging deploy, whose gate ran every check and the full e2e:
+          # erp-deploy-production.yml then skips its CI gate and goes straight to the deploy.
+          STAGED=false; [ "$SHA" = "$STAGING_SHA" ] && STAGED=true
           bash scripts/ci/ppap/gh-write.sh api "repos/${{ github.repository }}/dispatches" \
             -f event_type=deploy-production \
             -f client_payload[triggered_by]="$ACTOR" \
@@ -284,6 +288,7 @@ jobs:
             -f client_payload[deployment_id]="$DEPLOY_ID" \
             -f client_payload[fleet]="$FLEET" \
             -f client_payload[rescue_round]="$RESCUE_ROUND" \
+            -f client_payload[staged]="$STAGED" \
             -f client_payload[title]="$TITLE"
           echo "✓ Dispatched deploy-production — $TITLE"
 
