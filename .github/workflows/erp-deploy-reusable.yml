@@ -1695,10 +1695,6 @@ jobs:
       # shipped: the variable stays at its old (older, so safe) value and the next
       # run just diffs a wider window.
       - name: Record the deployed commit
-        # TEMPORARY (2026-12-24): skip_ci_gate for the M365 large-mail race — remove after 2026-12-25
-        # An ungated staging deploy must not become STAGING_LAST_DEPLOYED_SHA: erp-release.yml
-        # treats that commit as fully tested and skips the production gate for it.
-        if: ${{ inputs.environment != 'staging' || inputs.run_ci_gate }}
         continue-on-error: true
         env:
           GH_TOKEN: ${{ env.RESOLVED_PAT }}
