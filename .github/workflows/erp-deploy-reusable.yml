@@ -1582,6 +1582,21 @@ jobs:
           npx wrangler r2 bucket cors set erp-lake --file "$RUNNER_TEMP/lake-cors.json" --force
           npx wrangler r2 bucket lifecycle set erp-lake --file "$RUNNER_TEMP/lake-lifecycle.json" --force
 
+      # NT Files large uploads PUT parts straight from the browser to R2, which needs CORS and a
+      # readable ETag. `cors set` REPLACES the whole configuration, so every deploy converges.
+      - name: Configure the files bucket CORS
+        if: ${{ contains(fromJSON(needs.changes.outputs.workers), 'files') }}
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ env.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ env.CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/files-cors.json" <<'JSON'
+          {"rules":[{"allowed":{"origins":["https://namthuan.org","https://namthuan.co"],"methods":["PUT"],"headers":["content-type"]},"exposeHeaders":["ETag"],"maxAgeSeconds":3600}]}
+          JSON
+          jq -e . "$RUNNER_TEMP/files-cors.json" >/dev/null
+          npx wrangler r2 bucket cors set files --file "$RUNNER_TEMP/files-cors.json" --force
+
       # Tier 1.5 — orchestrator/aggregator service-bind to the leaves above.
       - name: Deploy composers (tier 1.5)
         env:
