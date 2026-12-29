@@ -17,7 +17,9 @@ name: ERP · Mobile · Release to the stores
 #      review and `android release rollout:<r>` sends the newest production internal-testing
 #      build to Play production (staged; a draft release while the Play app is still a
 #      draft) or, with `version`, that version (iOS `version:X.Y.Z`, Android the version code
-#      its tag recorded), both with the typed What's new (whats_new_vi / whats_new_en).
+#      its tag recorded), both with the typed What's new (whats_new_vi / whats_new_en). Left
+#      empty, `prepare` takes each platform's stored release notes of the version being sent
+#      (app-release-notes.mjs whats-new), and that build is the one submitted.
 #   3. tag (a build) — only once every chosen platform uploaded: the release commit (the shipped
 #      commit + the VERSION bump) is tagged mobile-vX.Y.Z, so the tag holds exactly what
 #      was built (its message records the platforms built and the Android version code), and a failed build leaves no tag and the same version for a re-run. The
@@ -72,11 +74,11 @@ on:
         required: false
         default: '0.99999'
       whats_new_vi:
-        description: "Store What's new in Vietnamese, up to 500 characters (a release needs it)"
+        description: "Store What's new in Vietnamese, up to 500 characters; a release with both empty uses the stored notes"
         required: false
         default: ''
       whats_new_en:
-        description: "Store What's new in English, up to 500 characters (a release needs it)"
+        description: "Store What's new in English, up to 500 characters; a release with both empty uses the stored notes"
         required: false
         default: ''
       allow_backend_behind:
@@ -115,6 +117,12 @@ jobs:
       next: ${{ steps.ver.outputs.next }}
       tag: ${{ steps.ver.outputs.tag }}
       android_code: ${{ steps.pick.outputs.android_code }}
+      ios_vi: ${{ steps.notes.outputs.ios_vi }}
+      ios_en: ${{ steps.notes.outputs.ios_en }}
+      android_vi: ${{ steps.notes.outputs.android_vi }}
+      android_en: ${{ steps.notes.outputs.android_en }}
+      ios_version: ${{ steps.notes.outputs.ios_version }}
+      android_notes_code: ${{ steps.notes.outputs.android_notes_code }}
     steps:
       - name: Guard — confirm tripwire
         env:
@@ -129,7 +137,8 @@ jobs:
             exit 1
           fi
           # Play's cap per language; trimmed like the dialog and the route. A build carries none.
-          [ "$MODE" = build ] || for N in "$WHATS_NEW_VI" "$WHATS_NEW_EN"; do
+          # A Store release may leave both exactly empty: the stored notes are read below.
+          [ "$MODE" = build ] || { [ "$MODE" = release ] && [ -z "$WHATS_NEW_VI$WHATS_NEW_EN" ]; } || for N in "$WHATS_NEW_VI" "$WHATS_NEW_EN"; do
             T="$(printf '%s' "$N" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
             if [ -z "$T" ] || [ "$(printf '%s' "$T" | wc -m)" -gt 500 ]; then
               echo "::error::whats_new_vi and whats_new_en are required, up to 500 characters each."
@@ -221,7 +230,7 @@ jobs:
           exit 0
 
       - uses: actions/checkout@v7
-        if: inputs.mode != 'release' || inputs.version != ''
+        if: inputs.mode != 'release' || inputs.version != '' || inputs.whats_new_vi == ''
         with:
           repository: ${{ env.PRIVATE_REPO }}
           token: ${{ env.CHECKOUT_PAT || env.RESOLVED_PAT }}
@@ -230,7 +239,7 @@ jobs:
           persist-credentials: false
 
       - uses: actions/setup-node@v7
-        if: inputs.mode != 'release' || inputs.version != ''
+        if: inputs.mode != 'release' || inputs.version != '' || inputs.whats_new_vi == ''
         with:
           node-version: '22'
 
@@ -267,6 +276,17 @@ jobs:
           PLATFORMS: ${{ inputs.platforms }}
           VERSION: ${{ inputs.version }}
         run: node scripts/ci/native/release.mjs pick "$MODE" "$PLATFORMS" "$VERSION"
+
+      # Decided here, not in the platform jobs: a refusal after one store accepted would leave the
+      # two stores on different versions.
+      - name: What's new from the release notes
+        id: notes
+        if: inputs.mode == 'release' && inputs.whats_new_vi == ''
+        env:
+          VERSION: ${{ inputs.version }}
+          # Job `ios` is skipped while macOS is paused, so its notes must not block Android.
+          PLATFORMS: ${{ vars.MACOS_PAUSED == 'true' && inputs.platforms == 'both' && 'android' || inputs.platforms }}
+        run: node scripts/ci/native/app-release-notes.mjs whats-new "$PLATFORMS" "$VERSION"
 
   ios:
     name: iOS → TestFlight · App Store review
@@ -405,9 +425,9 @@ jobs:
         if: inputs.mode != 'build'
         working-directory: apps/mobile
         env:
-          NT_WHATS_NEW_VI: ${{ inputs.whats_new_vi }}
-          NT_WHATS_NEW_EN: ${{ inputs.whats_new_en }}
-          NEXT: ${{ needs.prepare.outputs.next || inputs.version }}
+          NT_WHATS_NEW_VI: ${{ inputs.whats_new_vi || needs.prepare.outputs.ios_vi }}
+          NT_WHATS_NEW_EN: ${{ inputs.whats_new_en || needs.prepare.outputs.ios_en }}
+          NEXT: ${{ needs.prepare.outputs.next || inputs.version || needs.prepare.outputs.ios_version }}
         run: bundle exec fastlane ios release ${NEXT:+"version:$NEXT"}
 
       - name: Delete the decrypted credentials
@@ -546,10 +566,10 @@ jobs:
         if: inputs.mode != 'build'
         working-directory: apps/mobile
         env:
-          NT_WHATS_NEW_VI: ${{ inputs.whats_new_vi }}
-          NT_WHATS_NEW_EN: ${{ inputs.whats_new_en }}
+          NT_WHATS_NEW_VI: ${{ inputs.whats_new_vi || needs.prepare.outputs.android_vi }}
+          NT_WHATS_NEW_EN: ${{ inputs.whats_new_en || needs.prepare.outputs.android_en }}
           ROLLOUT: ${{ inputs.rollout }}
-          CODE: ${{ needs.prepare.outputs.android_code }}
+          CODE: ${{ needs.prepare.outputs.android_code || needs.prepare.outputs.android_notes_code }}
         run: bundle exec fastlane android release "rollout:$ROLLOUT" ${CODE:+"version_code:$CODE"}
 
       - name: Delete the decrypted credentials
