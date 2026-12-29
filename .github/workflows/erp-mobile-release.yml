@@ -23,7 +23,8 @@ name: ERP · Mobile · Release to the stores
 #      was built (its message records the platforms built and the Android version code), and a failed build leaves no tag and the same version for a re-run. The
 #      same commit goes to main as an auto-merge PR, so main's VERSION stays the version
 #      last released (the web release tags without committing; a native build carries its
-#      version inside the binary, so VERSION must say it).
+#      version inside the binary, so VERSION must say it). Last, it dispatches
+#      erp-mobile-notes.yml to write that version's "what's new" notes to production.
 #
 # Signing secrets live on the `mobile-production` GitHub environment of this repo; only
 # the jobs that run fastlane name it.
@@ -558,8 +559,11 @@ jobs:
   tag:
     name: Tag mobile-vX.Y.Z · VERSION PR to main
     needs: [prepare, ios, android]
-    if: ${{ !cancelled() && inputs.mode != 'release' && needs.prepare.result == 'success' && needs.ios.result != 'failure' && needs.android.result != 'failure' }}
+    if: ${{ !cancelled() && inputs.mode != 'release' && needs.prepare.result == 'success' && needs.ios.result != 'failure' && needs.android.result != 'failure' && (inputs.platforms != 'ios' || needs.ios.result == 'success') }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
     timeout-minutes: 10
     steps:
       - name: Resolve PAT from pool
@@ -656,6 +660,7 @@ jobs:
           TAG: ${{ needs.prepare.outputs.tag }}
           PLATFORMS: ${{ inputs.platforms }}
           ANDROID_CODE: ${{ needs.android.outputs.version_code }}
+          IOS_RESULT: ${{ needs.ios.result }}
         run: |
           set -euo pipefail
           git config user.name 'github-actions[bot]'
@@ -663,6 +668,8 @@ jobs:
           printf '%s\n' "$NEXT" > apps/mobile/VERSION
           git commit -q -m "chore(mobile): release $TAG" -- apps/mobile/VERSION
           # What this build made, read back by a Store release that names this version (release.mjs pick).
+          # iOS is skipped while MACOS_PAUSED: a `both` run then built Android only.
+          if [ "$PLATFORMS" = both ] && [ "$IOS_RESULT" != success ]; then PLATFORMS=android; fi
           NOTE="platforms: $PLATFORMS"
           [ -z "$ANDROID_CODE" ] || NOTE="$NOTE
           android-version-code: $ANDROID_CODE"
@@ -685,6 +692,15 @@ jobs:
             --head "mobile-release/$TAG" --label auto-merge \
             --title "chore(mobile): release $TAG" \
             --body "apps/mobile/VERSION after the native release $TAG (released by @$ACTOR). The tag holds exactly this commit."
+
+      # The notes are their own run, so a failure there never touches this release (mobile-build-and-release.md §7).
+      - name: Dispatch the release notes
+        if: needs.ios.result == 'success' || needs.android.result == 'success'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEXT: ${{ needs.prepare.outputs.next }}
+        run: gh workflow run erp-mobile-notes.yml -R "$GITHUB_REPOSITORY" -f versions="$NEXT"
 
       - name: GitHub calls (NT / PAT)
         if: always()
