@@ -942,8 +942,8 @@ jobs:
       - name: Cache keys
         id: keys
         run: |
-          echo "zonetar=zonetar-v2-${{ runner.os }}-${{ matrix.zone.name }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'tsconfig.base.json', '.github/actions/install/action.yml', format('{0}/**', matrix.zone.dir), 'apps/web/*/*/src/app/**', 'apps/web/*/*/src/components/scpms/**', 'apps/web/core/shell/src/styles/**', matrix.zone.name == 'remotes' && 'apps/web/zones/*/src/**' || 'apps/web/core/shell/src/styles/**', 'scripts/ci/remote/**', 'packages/api-types/**', 'packages/utils/**', 'packages/dashboard-shell/**') }}" >> "$GITHUB_OUTPUT"
-          echo "next=next-${{ runner.os }}-${{ matrix.zone.name }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ hashFiles(format('{0}/**', matrix.zone.dir), 'apps/web/*/*/src/app/**', 'apps/web/*/*/src/components/scpms/**', 'apps/web/core/shell/src/styles/**', 'packages/api-types/**', 'packages/utils/**', 'packages/dashboard-shell/**') }}" >> "$GITHUB_OUTPUT"
+          echo "zonetar=zonetar-v2-${{ runner.os }}-${{ matrix.zone.name }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'tsconfig.base.json', '.github/actions/install/action.yml', format('{0}/**', matrix.zone.dir), 'apps/web/*/*/src/app/**', 'apps/web/*/*/src/components/**', 'apps/web/core/shell/src/styles/**', matrix.zone.name == 'remotes' && 'apps/web/zones/*/src/**' || 'apps/web/core/shell/src/styles/**', 'scripts/ci/remote/**', 'packages/api-types/**', 'packages/utils/**', 'packages/dashboard-shell/**') }}" >> "$GITHUB_OUTPUT"
+          echo "next=next-${{ runner.os }}-${{ matrix.zone.name }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ hashFiles(format('{0}/**', matrix.zone.dir), 'apps/web/*/*/src/app/**', 'apps/web/*/*/src/components/**', 'apps/web/core/shell/src/styles/**', 'packages/api-types/**', 'packages/utils/**', 'packages/dashboard-shell/**') }}" >> "$GITHUB_OUTPUT"
           echo "nextprefix=next-${{ runner.os }}-${{ matrix.zone.name }}-${{ hashFiles('pnpm-lock.yaml') }}-" >> "$GITHUB_OUTPUT"
 
       # OUTPUT cache — the packaged bundle itself, not just the compiler cache.
