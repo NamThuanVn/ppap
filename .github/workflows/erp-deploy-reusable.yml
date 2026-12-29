@@ -188,6 +188,7 @@ jobs:
       workers_list: ${{ steps.plan.outputs.workers_list }}
       zones_list: ${{ steps.plan.outputs.zones_list }}
       deploy_dispatcher: ${{ steps.plan.outputs.deploy_dispatcher }}
+      deploy_office: ${{ steps.plan.outputs.deploy_office }}
       deploy_all: ${{ steps.plan.outputs.deploy_all }}
       nothing_to_deploy: ${{ steps.plan.outputs.nothing_to_deploy }}
       app_version: ${{ steps.version.outputs.version }}
@@ -406,6 +407,7 @@ jobs:
           WORKERS: ${{ steps.plan.outputs.workers_list }}
           ZONES: ${{ steps.plan.outputs.zones_list }}
           DISPATCHER: ${{ steps.plan.outputs.deploy_dispatcher }}
+          OFFICE: ${{ steps.plan.outputs.deploy_office }}
           ALL: ${{ steps.plan.outputs.deploy_all }}
           NOTHING: ${{ steps.plan.outputs.nothing_to_deploy }}
         run: |
@@ -424,6 +426,7 @@ jobs:
               echo "| Workers | \`${WORKERS:-none}\` |"
               echo "| Zones | \`${ZONES:-none}\` |"
               echo "| Dispatcher | \`$DISPATCHER\` |"
+              echo "| Document editor | \`$OFFICE\` |"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -1374,6 +1377,12 @@ jobs:
           shopt -s nullglob
           for t in /tmp/bundles/*.tar; do tar -xf "$t"; done
 
+      # The document editor (GenOffice, a submodule outside the pnpm workspace). Built here, before
+      # any deploy secret is in the environment: its build runs GenOffice's own dependencies.
+      - name: Build document editor
+        if: ${{ needs.changes.outputs.deploy_office == 'true' }}
+        run: pnpm office:setup && pnpm office:build
+
       # ── Infra ─────────────────────────────────────────────────────────────
       # Everything above is apply-independent, so the apply lands as late as
       # possible: from here to the first `wrangler deploy` is seconds.
@@ -1688,10 +1697,15 @@ jobs:
           done
           exit "$fail"
 
+      # The document editor's static files (app-office). Before the dispatcher, which binds to it.
+      - name: Deploy document editor
+        if: ${{ needs.changes.outputs.deploy_office == 'true' }}
+        run: pnpm exec wrangler deploy --config apps/office/wrangler.jsonc --env ${{ inputs.environment }}
+
       # Apex dispatcher — a tiny plain Worker fronting the public custom_domain,
-      # routing /api/* → gateway, every `/<zone>-static/remote/*` → remotes and
-      # the rest → shell over service bindings. Deploys LAST: its bindings target
-      # the gateway, shell and remotes workers, which must already exist (Cloudflare error 10143). No
+      # routing /api/* → gateway, every `/<zone>-static/remote/*` → remotes, `/office-static/*` →
+      # the document editor and the rest → shell over service bindings. Deploys LAST: its bindings target
+      # the gateway, shell, remotes and editor workers, which must already exist (Cloudflare error 10143). No
       # Next.js build — it bundles inline at deploy. SENTRY_DSN is its only
       # runtime var (its worker wraps `withSentry` with a dispatcher service tag).
       # Redeploys only when its own package changed (its bindings resolve the
