@@ -11,9 +11,9 @@ name: ERP · Deploy · Reusable
 #
 # Why build/deploy are split: builds have no inter-worker dependencies — only
 # DEPLOYS must be ordered (a worker's service/tail bindings require the target
-# to already exist on the account). So all builds fan out in parallel matrices
-# up front and ship their outputs as artifacts; the deploy job then just
-# uploads them in dependency order, skipping the per-tier bundle + the repeated
+# to already exist on the account). So all builds run in parallel up front (one
+# job for all worker bundles, one per zone) and ship their outputs as
+# artifacts; the deploy job then just uploads them in dependency order, skipping the per-tier bundle + the repeated
 # checkout/install that the old build-and-deploy-per-tier graph paid.
 #
 # Why `terraform apply` lives INSIDE the deploy job: it used to be its own job
@@ -726,7 +726,7 @@ jobs:
         run: command -v fleet-token >/dev/null 2>&1 && fleet-token calls-report || true
 
   # ───────────────────────────────────────────────────────────────────────────
-  # 2. Build every API worker bundle in parallel. `wrangler deploy --dry-run
+  # 2. Build every API worker bundle in ONE job, four at a time. `wrangler deploy --dry-run
   #    --outdir dist` bundles + minifies WITHOUT contacting Cloudflare; the
   #    output (apis/<svc>/dist) ships as an artifact the deploy job uploads with
   #    `--no-bundle`. Binding IDs are NOT baked into the JS bundle (they're
@@ -737,25 +737,17 @@ jobs:
   #    this commit introduces isn't in the outputs — a placeholder ID keeps the
   #    bundle building, and the deploy job resolves the real one post-apply.
   #
-  #    Short matrix → gates the (short) front of the deploy job; runs in
-  #    parallel with the slow build-zones matrix.
+  #    One job, not a matrix: a bundle takes ~3s and a job's setup ~25s, so one job
+  #    per worker spent ~17 runner-minutes and overran the org's 20-job cap.
+  #    Runs in parallel with the slow build-zones matrix.
   # ───────────────────────────────────────────────────────────────────────────
   build-workers:
-    name: 3 · Build · ${{ matrix.service }} (worker bundle)
+    name: 3 · Build · worker bundles
     needs: [tf-outputs, changes]
     # See deploy job below — tolerate the skipped ci-gate in the transitive
     # closure. Skip entirely when no worker changed (empty selection).
     if: ${{ !cancelled() && !failure() && needs.changes.outputs.workers != '[]' }}
     runs-on: ubuntu-latest
-    strategy:
-      # One worker failing to bundle must not abort the others — the deploy job
-      # gates on the whole matrix, so a partial failure already blocks the deploy.
-      fail-fast: false
-      matrix:
-        # The changed subset (full canonical list on a full/production deploy) —
-        # computed by the `changes` job. See scripts/ci/deploy-targets.sh.
-        service: ${{ fromJSON(needs.changes.outputs.workers) }}
-
     steps:
       # PAT pool: pick whichever pooled account still has REST quota. ONE account's
       # 5,000/hr used to cover the whole agent fleet, every fleet CI status post, the
@@ -865,32 +857,68 @@ jobs:
           name: tf-outputs
           path: /tmp
 
-      # Resolve so `wrangler deploy --dry-run` sees valid binding IDs instead of
-      # `${...}` placeholders. The resulting JS bundle is binding-ID-agnostic —
-      # the deploy job re-resolves the config it actually uploads with, against
-      # POST-apply outputs. Hence LENIENT: any output missing from the current
-      # state (a resource this commit adds) becomes a dummy ID here.
-      - name: Resolve wrangler bindings
-        run: scripts/ci/wrangler-bindings.sh ${{ matrix.service }} ${{ inputs.environment }}
-        env:
-          TF_OUTPUTS_JSON: /tmp/tf-outputs.json
-          TF_OUTPUTS_LENIENT: '1'
-
+      # Bindings are resolved so `wrangler deploy --dry-run` sees valid binding IDs
+      # instead of `${...}` placeholders. The resulting JS bundle is
+      # binding-ID-agnostic — the deploy job re-resolves the config it actually
+      # uploads with, against POST-apply outputs. Hence LENIENT: any output missing
+      # from the current state (a resource this commit adds) becomes a dummy ID here.
+      #
       # Call wrangler directly (mirrors each worker's `build` script + --outdir)
       # rather than `pnpm run build -- --outdir dist`: pnpm forwards the extra
       # args behind a literal `--`, which wrangler treats as positionals, so the
       # `--outdir` flag is dropped and no dist/ is written. `exec` has no such
       # separator. The deploy job uploads dist/index.js with --no-bundle.
-      - name: Build worker bundle (dry-run → dist)
-        run: pnpm --filter @namthuanvn/${{ matrix.service }} exec wrangler deploy src/index.ts --dry-run --minify --outdir dist
+      #
+      # Inline, not a scripts/ file: a production deploy checks out the release tag,
+      # and a tag cut before the file existed has no copy. One failed worker does not
+      # stop the others, but it does fail the job, which blocks the deploy.
+      - name: Build worker bundles (dry-run → dist)
+        env:
+          # The changed subset (full canonical list on a full/production deploy) —
+          # computed by the `changes` job. See scripts/ci/deploy-targets.sh.
+          WORKERS: ${{ needs.changes.outputs.workers_list }}
+          DEPLOY_ENV: ${{ inputs.environment }}
+          TF_OUTPUTS_JSON: /tmp/tf-outputs.json
+          TF_OUTPUTS_LENIENT: '1'
+        run: |
+          set -uo pipefail
+          export LOGS="$RUNNER_TEMP/worker-builds"
+          mkdir -p "$LOGS"
+          build() {
+            {
+              scripts/ci/wrangler-bindings.sh "$1" "$DEPLOY_ENV" &&
+                pnpm --filter "@namthuanvn/$1" exec wrangler deploy src/index.ts --dry-run --minify --outdir dist &&
+                test -f "apis/$1/dist/index.js" &&
+                touch "$LOGS/$1.ok"
+            } > "$LOGS/$1.log" 2>&1
+          }
+          export -f build
+          # The .ok files decide the result below, not xargs' exit code.
+          printf '%s\n' $WORKERS | xargs -P 4 -I{} bash -c 'build "$1"' _ {} || true
 
-      - name: Package worker bundle
-        run: tar -cf worker-${{ matrix.service }}.tar apis/${{ matrix.service }}/dist
+          fail=0
+          dists=()
+          printf '| Worker | Bundle |\n| --- | --- |\n' >> "$GITHUB_STEP_SUMMARY"
+          for svc in $WORKERS; do
+            if [ -f "$LOGS/$svc.ok" ]; then
+              echo "::group::$svc"; cat "$LOGS/$svc.log"; echo "::endgroup::"
+              echo "| $svc | ✅ |" >> "$GITHUB_STEP_SUMMARY"
+              dists+=("apis/$svc/dist")
+            else
+              cat "$LOGS/$svc.log"
+              echo "::error::worker build failed: $svc"
+              echo "| $svc | ❌ |" >> "$GITHUB_STEP_SUMMARY"
+              fail=1
+            fi
+          done
+          [ "$fail" -eq 0 ] || exit 1
+          tar -cf workers.tar "${dists[@]}"
 
       - uses: actions/upload-artifact@v7
         with:
-          name: worker-build-${{ matrix.service }}
-          path: worker-${{ matrix.service }}.tar
+          # The deploy job downloads `*-build-*`.
+          name: worker-build-all
+          path: workers.tar
           retention-days: 1
           compression-level: 0
 
