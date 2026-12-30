@@ -877,7 +877,7 @@ jobs:
       # proves on every OS). nohup, because the stack must outlive this step.
       # Dependency verification is off for the same reason as scripts/ci/e2e/ci-boot.sh:
       # the install action's cache already holds the lockfile's node_modules.
-      # Pages on: WebFallbackJourneyTest opens real /vi/auth/handoff and /vi/pages in the in-app web view.
+      # Pages on: the consent page journeys open real /vi/auth/handoff and /vi/oauth/authorize in the in-app web view.
       - name: Boot the local stack (pnpm dev:lite → :3008)
         timeout-minutes: 15
         env:
