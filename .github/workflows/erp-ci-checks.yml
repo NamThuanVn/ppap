@@ -52,7 +52,7 @@ on:
         type: number
         default: 10
       e2e_changed_only:
-        description: 'Scope e2e to the changed service''s specs (broad/shared change → full suite, nothing relevant → skip). PR CI passes true on a PR run (decided 2026-12-18); the staging deploy gate keeps false, so every staging batch runs the full suite; the production gate passes true with e2e_base (decided 2026-12-24). See scripts/ci/e2e/plan.sh.'
+        description: 'Scope e2e to the specs closest to the change (~40 cases on a PR; test harness → full suite, nothing relevant → skip). With e2e_base set: every related spec, and the full suite for a broad change. PR CI passes true on a PR run (decided 2026-12-18); the staging deploy gate keeps false, so every staging batch runs the full suite; the production gate passes true with e2e_base (decided 2026-12-24). See scripts/ci/e2e/plan.sh.'
         type: boolean
         default: false
       e2e_base:
@@ -60,7 +60,7 @@ on:
         type: string
         default: ''
       checks_scoped:
-        description: 'Run only the check units the PR can reach — gates whose inputs it touched, its workspaces'' lint, the packages it can reach for typecheck and Vitest, the shell suites it names — on as many shards as that work needs (scripts/ci/checks/plan.mjs scope / bash-tests, forwarded to the batches as CHECKS_SCOPE / BASH_TESTS_SCOPE). PR CI passes true on a PR run; the deploy gate keeps false. Only on a refs/pull/ ref.'
+        description: 'Run only the check units the PR can reach — gates whose inputs it touched, its workspaces'' lint, the packages it can reach for typecheck, the ~110 closest Vitest cases, the shell suites it names — on as many shards as that work needs (scripts/ci/checks/plan.mjs scope / bash-tests, forwarded to the batches as CHECKS_SCOPE / BASH_TESTS_SCOPE). PR CI passes true on a PR run; the deploy gate keeps false. Only on a refs/pull/ ref.'
         type: boolean
         default: false
       run_native:
