@@ -5,6 +5,9 @@ name: ERP · Hub webhook check
 # lists in that script, for both hubs; a forgotten `--apply` re-run once left the
 # staging batch counter at "0 / 10" (#6670). Drift fails the job (race watch `road:workflow`).
 #
+# It also checks that every fleet repo holds every secret and variable it needs
+# (scripts/ci/ppap/fleet-settings.sh check): most of those fail silently when missing.
+#
 # Dispatched once a day by the heartbeat (job `scrutineering` in
 # erp-race-calendar.json), never per loop tick: the PAT pool is shared.
 #
@@ -151,9 +154,21 @@ jobs:
           { echo "drift=$drift"; echo "unreadable=$unreadable"; } >> "$GITHUB_OUTPUT"
           exit 0
 
+      # As a pooled account with the REAL gh: the App cannot list a repo's secrets.
+      - name: Check the fleet repos' settings
+        id: settings
+        env:
+          GH_TOKEN: ${{ env.CHECKOUT_PAT || env.RESOLVED_PAT }}
+        run: |
+          REAL_GH="$(cat "$RUNNER_TEMP/fleet-app/real_gh" 2>/dev/null || true)"
+          [ -z "$REAL_GH" ] || export PATH="$(dirname "$REAL_GH"):$PATH"
+          bash scripts/ci/ppap/fleet-settings.sh check || echo "missing=true" >> "$GITHUB_OUTPUT"
+
       - name: Verdict
         if: always()
         run: |
-          [ "${{ steps.check.outputs.drift }}" = true ] && { echo "::error::fleet hub webhook drift — see the check step"; exit 1; }
+          RED=0
+          [ "${{ steps.settings.outputs.missing }}" = true ] && { echo "::error::a fleet repo misses a secret or variable — run sync-workflows-to-ppap.yml (ppap-secrets.md § What every fleet repo must hold)"; RED=1; }
+          [ "${{ steps.check.outputs.drift }}" = true ] && { echo "::error::fleet hub webhook drift — see the check step"; RED=1; }
           [ "${{ steps.check.outputs.unreadable }}" = true ] && echo "::warning::cannot read org hooks — grant the App Organization webhooks: Read (ppap-github-app.md)"
-          exit 0
+          exit "$RED"
