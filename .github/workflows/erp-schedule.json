@@ -49,6 +49,16 @@
       "inputs": { "target": "staging", "dry_run": "false" }
     },
     {
+      "id": "web-notes",
+      "workflow": "erp-web-notes.yml",
+      "enabled": true,
+      "mode": "slot",
+      "start": "1730",
+      "end": "2000",
+      "days": ["sun"],
+      "inputs": { "target": "production", "dry_run": "false" }
+    },
+    {
       "id": "error-triage",
       "workflow": "erp-error-triage.yml",
       "enabled": true,
