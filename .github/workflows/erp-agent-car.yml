@@ -660,10 +660,10 @@ jobs:
         run: npx -y @playwright/mcp --version
 
       # The codegraph MCP server serves a ~330MB gitignored SQLite index.
-      # Content-keyed cache (NOT github.sha — that would be THIS repo's sha).
-      # The index BUILD happens inside worktree:init below (its mcp:codegraph
-      # step runs scripts/dev/mcp/codegraph.sh: exact cache hit → skip, stale
-      # restore → fast `codegraph sync`, miss → full `init -i`) — there is
+      # Keyed by a 3-hour window: one lane per window saves it (~40s, ~400 MB), not
+      # every lane. The index BUILD happens inside worktree:init below (its
+      # mcp:codegraph step runs scripts/dev/mcp/codegraph.sh: restored → fast
+      # `codegraph sync`, miss → full `init -i`) — there is
       # deliberately NO separate build step (it would run the same script
       # twice).
       # Warm the monolith Next compiler cache across lane runs.
@@ -681,14 +681,14 @@ jobs:
       # same reason the zone jobs keep theirs — a partially-matching compiler
       # cache makes a build faster, never wrong.
       #
-      # Both keys are hashed HERE, once: actions/cache re-evaluates `key:` in its
+      # Both keys are computed HERE, once: actions/cache re-evaluates `key:` in its
       # post step, after the session filled the tree with build output, and
       # hashFiles has a hard 120s limit (ppap run 39392805280, #7131).
       - name: Cache keys
         id: keys
         run: |
           echo "mononext=mono-next-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ hashFiles('apps/web/*/*/src/**', 'packages/*/src/**') }}" >> "$GITHUB_OUTPUT"
-          echo "codegraph=codegraph-v1-${{ hashFiles('apps/**', 'apis/**', 'packages/**') }}" >> "$GITHUB_OUTPUT"
+          echo "codegraph=codegraph-v1-$(($(date +%s) / 10800))" >> "$GITHUB_OUTPUT"
 
       - name: Cache monolith Next build
         uses: tespkg/actions-cache@e07e2d4953dc8c020d447363e5064e36d04f3cf9 # v1.10.2

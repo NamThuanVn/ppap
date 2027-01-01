@@ -943,8 +943,9 @@ jobs:
         id: keys
         run: |
           echo "zonetar=zonetar-v2-${{ runner.os }}-${{ matrix.zone.name }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'tsconfig.base.json', '.github/actions/install/action.yml', format('{0}/**', matrix.zone.dir), 'apps/web/*/*/src/app/**', 'apps/web/*/*/src/components/**', 'apps/web/core/shell/src/styles/**', matrix.zone.name == 'remotes' && 'apps/web/zones/*/src/**' || 'apps/web/core/shell/src/styles/**', 'scripts/ci/remote/**', 'packages/api-types/**', 'packages/utils/**', 'packages/dashboard-shell/**') }}" >> "$GITHUB_OUTPUT"
-          echo "next=next-${{ runner.os }}-${{ matrix.zone.name }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ hashFiles(format('{0}/**', matrix.zone.dir), 'apps/web/*/*/src/app/**', 'apps/web/*/*/src/components/**', 'apps/web/core/shell/src/styles/**', 'packages/api-types/**', 'packages/utils/**', 'packages/dashboard-shell/**') }}" >> "$GITHUB_OUTPUT"
-          echo "nextprefix=next-${{ runner.os }}-${{ matrix.zone.name }}-${{ hashFiles('pnpm-lock.yaml') }}-" >> "$GITHUB_OUTPUT"
+          NEXT="next-v2-${{ runner.os }}-${{ matrix.zone.name }}-${{ hashFiles('pnpm-lock.yaml') }}-"
+          echo "next=$NEXT$(($(date +%s) / 10800))" >> "$GITHUB_OUTPUT"
+          echo "nextprefix=$NEXT" >> "$GITHUB_OUTPUT"
 
       # OUTPUT cache — the packaged bundle itself, not just the compiler cache.
       # On a hit this job does checkout → restore → upload (~10s) and skips
@@ -1006,21 +1007,20 @@ jobs:
       # Warm THIS zone's Next compiler cache across runs. build:pages still runs
       # (so it always re-evaluates source — no stale-build risk) but reuses prior
       # compilation work, cutting a cold ~60–120s build to ~20–40s on unchanged
-      # source. Keyed per-zone so the matrix legs don't clobber one another's
-      # cache. Scoped to this zone's own inputs for the same reason as the
-      # bundle cache above — an `apps/web/**` key made every zone miss on any app
-      # change.
+      # source. Shell only: a zone remote is not a Next build and has no .next/cache.
       #
-      # restore-keys DO apply here (same lockfile, any source): the exact key
-      # missed on every PR measured (72 of 100 main commits change the shell's
-      # inputs), so the shell compiled cold every run — 94–144s of webpack. A
+      # The key is a 3-hour window, NOT a source hash: webpack keeps every old entry,
+      # so a save per PR grew the cache from 0.3 to 2.4 GB in a day (351 GB on R2,
+      # 2027-01-01) and cost each build up to 40s of restore and 100s of save. The
+      # first build of a window saves; the rest restore that one and save nothing.
+      # restore-keys (same lockfile) carry it from one window to the next. A
       # restored compiler cache does not notice a class added outside
       # `apps/web/core/shell` (PR #7825, `min-w-39` missing), so `Stamp the shell
       # stylesheet` below writes the @source scan's hash into globals.css first:
       # the file changes exactly when the scan does, and webpack recompiles it.
       # `Check the shell stylesheet` still fails closed on a stale sheet.
       - name: Cache Next build
-        if: steps.zonetar.outputs.cache-hit != 'true'
+        if: steps.zonetar.outputs.cache-hit != 'true' && matrix.zone.name == 'shell'
         uses: tespkg/actions-cache@e07e2d4953dc8c020d447363e5064e36d04f3cf9 # v1.10.2
         env:
           AWS_ACCESS_KEY_ID: ${{ env.CI_CACHE_KEY_ID }}
