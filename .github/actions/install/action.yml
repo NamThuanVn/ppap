@@ -132,6 +132,7 @@ runs:
           node_modules
           apis/*/node_modules
           apps/web/*/*/node_modules
+          apps/website/node_modules
           packages/*/node_modules
           monolith/*/node_modules
           scripts/node_modules
@@ -175,6 +176,7 @@ runs:
           node_modules
           apis/*/node_modules
           apps/web/*/*/node_modules
+          apps/website/node_modules
           packages/*/node_modules
           monolith/*/node_modules
           scripts/node_modules
