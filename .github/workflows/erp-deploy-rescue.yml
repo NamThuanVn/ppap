@@ -23,7 +23,8 @@ name: ERP · Deploy · Rescue
 # fails): steps 1–2 only, with the staging brief. PR CI runs only what a change can
 # reach (2026-12-18), so the staging batch gate is the full suite's first run over
 # those merges; the fix may be product code (it merges on its own PR's CI), and the
-# hub redeploys staging on its next trigger. A rescue for a deploy that a newer one
+# hub redeploys staging on its next trigger. A fix already on `main` ends the run
+# green with no PR (deploy-rescue.mjs fixed-by). A rescue for a deploy that a newer one
 # has already replaced stops at once.
 #
 # Filename is deliberately NOT erp-ci-*.yml → mirrored to NamThuanVn/ppap only.
@@ -289,6 +290,10 @@ jobs:
             --jq '.[0] | "\(.number // "") \(.merge_commit_sha // "")"' 2>/dev/null || echo "")
           MERGED=$(gh api "repos/${PRIVATE_REPO}/pulls/${PR:-0}" --jq '.merged' 2>/dev/null || echo false)
           if [ -z "${PR:-}" ] || [ "$MERGED" != true ]; then
+            if [ "$RESCUE_ENV" = staging ] && node scripts/ci/ppap/deploy-rescue.mjs fixed-by --tag "$TAG" --file "$RUNNER_TEMP/rescue/fixed-by"; then
+              echo "::notice::the fix for ${TAG} was already on main — nothing to merge; the hub's next batch deploys it"
+              exit 0
+            fi
             echo "::error::no merged fix for ${TAG} (PR: ${PR:-none}) — the session judged it product code, or could not get its PR green. Its transcript is in the run log; the deploy needs a human."
             exit 1
           fi
