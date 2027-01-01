@@ -1,0 +1,207 @@
+name: ERP · Website · Deploy · Reusable
+
+# The public site's own deploy line (apps/website, worker app-website): build, test, deploy,
+# check. Called by erp-website-staging.yml and erp-website-release.yml. It shares nothing with
+# the ERP deploy: no Terraform, no ERP worker or zone, no `v*` tag. The bucket and its domain
+# are made here with idempotent wrangler commands.
+# See docs/engineering/services/website/website-service.md.
+#
+# FILENAME: `erp-website-*`. `website-*.yml` in ppap belongs to the old site's repo.
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: 'staging | production'
+        type: string
+        required: true
+      checkout_ref:
+        description: 'erp-namthuan commit or branch to deploy; must be on main'
+        type: string
+        required: true
+    outputs:
+      sha:
+        description: 'The deployed commit'
+        value: ${{ jobs.deploy.outputs.sha }}
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  PRIVATE_REPO: NamThuanVn/erp-namthuan
+  GIT_CONFIG_COUNT: "1"
+  GIT_CONFIG_KEY_0: init.defaultBranch
+  GIT_CONFIG_VALUE_0: main
+  INFISICAL_PROJECT_ID: 0cd89d77-e310-414a-bfb1-4a5a84fbc2ef
+  WRANGLER_HIDE_BANNER: "true"
+
+jobs:
+  deploy:
+    name: Build · test · deploy the site
+    runs-on: ubuntu-latest
+    # No `environment:` key: the Infisical identities trust this repo's workflows, not an environment.
+    timeout-minutes: 30
+    outputs:
+      sha: ${{ steps.sha.outputs.sha }}
+    steps:
+      - name: Resolve PAT from pool
+        env:
+          PAT_POOL: ${{ secrets.PAT_TOKEN_POOL }}
+          AUTH_MODE: ${{ vars.FLEET_AUTH_MODE }}
+          APP_ID: ${{ secrets.FLEET_APP_ID }}
+          APP_KEY: ${{ secrets.FLEET_APP_PRIVATE_KEY }}
+          # A batch job's PAT budgets from its coordinator (scripts/ci/ppap/fleet-token.sh hint); empty otherwise.
+          FLEET_PAT_HINT: ${{ github.event.client_payload.ctx.pat_hint }}
+        run: |
+          set -uo pipefail
+          if [ "${AUTH_MODE:-pat}" = app ]; then
+            # GitHub App mode (docs/engineering/platform/ppap-github-app.md): one App
+            # installed on every fleet org instead of the pooled user PATs. Mint the
+            # NamThuanVn installation's token here (the checkout needs it), then fetch
+            # scripts/ci/ppap/fleet-token.sh from main and let it install the `gh`
+            # wrapper + git helper that hand every later call its own org's token.
+            D="$RUNNER_TEMP/fleet-app"; mkdir -p "$D/tokens"; chmod 700 "$D" "$D/tokens"
+            B64() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+            KEY=$(mktemp); chmod 600 "$KEY"; printf '%s\n' "$APP_KEY" > "$KEY"; NOW=$(date +%s)
+            JWT="$(printf '{"alg":"RS256","typ":"JWT"}' | B64).$(printf '{"iat":%d,"exp":%d,"iss":"%s"}' $((NOW-60)) $((NOW+540)) "$APP_ID" | B64)"
+            JWT="$JWT.$(printf '%s' "$JWT" | openssl dgst -sha256 -sign "$KEY" | B64)"; rm -f "$KEY"
+            ID=$(curl -sf -m 20 --retry 2 --retry-delay 2 -H "Authorization: Bearer $JWT" https://api.github.com/orgs/NamThuanVn/installation | jq -r '.id // empty')
+            TOK=$(curl -sf -m 20 --retry 2 --retry-delay 2 -X POST -H "Authorization: Bearer $JWT" "https://api.github.com/app/installations/${ID:-0}/access_tokens")
+            BEST=$(printf '%s' "$TOK" | jq -r '.token // empty'); EXP=$(printf '%s' "$TOK" | jq -r '.expires_at // empty | fromdateiso8601')
+            [ -n "$BEST" ] || { echo "::error::FLEET_AUTH_MODE=app but no App token for NamThuanVn — check FLEET_APP_ID / FLEET_APP_PRIVATE_KEY on this repo and that the App is installed (ppap-github-app.md)"; exit 1; }
+            echo "::add-mask::$BEST"
+            printf '%s %s\n' "$EXP" "$BEST" > "$D/tokens/NamThuanVn"
+            # raw.githubusercontent.com costs no REST quota; the contents API costs one NT call per job
+            # (about 80 jobs per PR). The contents API stays as the fallback.
+            curl -sf -m 20 --retry 2 --retry-delay 2 -H "Authorization: Bearer $BEST" -o "$D/fleet-token.sh" \
+              'https://raw.githubusercontent.com/NamThuanVn/erp-namthuan/main/scripts/ci/ppap/fleet-token.sh' \
+              || curl -sf -m 20 --retry 2 --retry-delay 2 -H "Authorization: Bearer $BEST" -H 'Accept: application/vnd.github.raw' -o "$D/fleet-token.sh" \
+              'https://api.github.com/repos/NamThuanVn/erp-namthuan/contents/scripts/ci/ppap/fleet-token.sh?ref=main' \
+              || { echo "::error::could not fetch scripts/ci/ppap/fleet-token.sh from main"; exit 1; }
+            FLEET_APP_ID="$APP_ID" FLEET_APP_KEY="$APP_KEY" FLEET_APP_DIR="$D" bash "$D/fleet-token.sh" setup || exit 1
+            # actions/checkout spends one GET /repos/{owner}/{repo}/hash-algorithm per checkout of a
+            # branch, on the token it is given. A checkout that persists no credentials only reads,
+            # so it takes a pooled PAT (CHECKOUT_PAT) for that call; git writes stay on the App.
+            CO=$(FLEET_APP_DIR="$D" "$D/bin/fleet-token" spill NamThuanVn api repos/NamThuanVn/erp-namthuan/hash-algorithm 2>/dev/null) || CO=''
+            if [ -n "$CO" ]; then echo "::add-mask::$CO"; echo "CHECKOUT_PAT=$CO" >> "$GITHUB_ENV"; fi
+            LOGIN='namthuan-erp-fleet[bot]'
+            { echo "GH_TOKEN=$BEST"; echo "RESOLVED_PAT=$BEST"; echo "RESOLVED_PAT_LOGIN=$LOGIN"; echo "FLEET_AUTH_MODE=app"; } >> "$GITHUB_ENV"
+            echo "GitHub App -> @$LOGIN"
+          else
+            POOL=$(printf '%s\n' "${PAT_POOL:-}" | tr ',' '\n' | tr -d '[:blank:]' | grep -v '^$')
+            # Shuffle before the scan so EQUAL budgets tie-break evenly. The `-gt` below
+            # keeps the FIRST token on a tie, and a rested pool is ALL ties — every
+            # account reads 5000 — so one account served every job while the rest idled,
+            # which is the concentration the pool exists to prevent. Jobs shuffle
+            # independently, so a fan-out spreads instead of stampeding onto one token.
+            POOL=$(printf '%s\n' "$POOL" | while IFS= read -r T; do printf '%s\t%s\n' "$RANDOM" "$T"; done | sort -n | cut -f2-)
+            # The budget comes from the X-RateLimit headers of a REAL call (GET /user, which
+            # also names the account), never from /rate_limit: for these accounts that
+            # endpoint reports 0 used while real calls show hundreds (2026-10-08, it2nt:
+            # /rate_limit 0 vs /user 916), so every job saw a 5000-each tie and piled onto
+            # one account until GitHub refused it. Stop at the first account with GOOD calls
+            # left — still about one call per job, and the login comes with it.
+            GOOD=1500; BEST=''; BEST_REM=-1; LOGIN=''; BODY=$(mktemp)
+            while IFS= read -r T; do
+              [ -n "$T" ] || continue
+              echo "::add-mask::$T"
+              H=$(curl -s -m 15 -D - -o "$BODY" -H "Authorization: Bearer $T" https://api.github.com/user) || continue
+              R=$(printf '%s\n' "$H" | tr -d '\r' | awk -F': ' 'tolower($1)=="x-ratelimit-remaining"{print $2}' | tail -n1)
+              case "$R" in ''|*[!0-9]*) continue ;; esac
+              L=$(jq -r '.login // empty' "$BODY" 2>/dev/null)
+              [ -n "$L" ] || continue
+              if [ "$R" -gt "$BEST_REM" ]; then BEST="$T"; BEST_REM="$R"; LOGIN="$L"; fi
+              [ "$R" -ge "$GOOD" ] && break
+            done <<< "$POOL"
+            rm -f "$BODY"
+            [ -n "$BEST" ] || { echo "::error::PAT_TOKEN_POOL is unset/empty on this repo, or every token in it was unreachable — see docs/engineering/platform/ppap-secrets.md § PAT_TOKEN_POOL"; exit 1; }
+            { echo "GH_TOKEN=$BEST"; echo "RESOLVED_PAT=$BEST"; echo "RESOLVED_PAT_LOGIN=$LOGIN"; } >> "$GITHUB_ENV"
+            echo "PAT pool -> @$LOGIN ($BEST_REM core remaining)"
+            if [ "$BEST_REM" -lt 500 ]; then
+              echo "::warning::best pooled PAT has only $BEST_REM core calls left — add another account to PAT_TOKEN_POOL"
+            fi
+          fi
+          exit 0
+
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ env.PRIVATE_REPO }}
+          token: ${{ env.CHECKOUT_PAT || env.RESOLVED_PAT }}
+          ref: ${{ inputs.checkout_ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The Cloudflare token reaches this job, so it deploys only what main already holds.
+      - name: Pin the commit
+        id: sha
+        run: |
+          set -euo pipefail
+          SHA="$(git rev-parse HEAD)"
+          git merge-base --is-ancestor "$SHA" origin/main \
+            || { echo "::error::$SHA is not on main — the site deploys only merged commits"; exit 1; }
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+
+      - uses: ./.github/actions/install
+
+      # The build that was tested is the build that ships.
+      - name: Check and build the site
+        env:
+          NEXT_PUBLIC_MEDIA_ORIGIN: ${{ inputs.environment == 'production' && 'https://media.namthuan.co' || 'https://media.namthuan.org' }}
+        run: |
+          set -euo pipefail
+          pnpm --filter @namthuanvn/site typecheck
+          pnpm --filter @namthuanvn/site test:ci
+          pnpm exec playwright install --with-deps chromium
+          pnpm site:check
+
+      # After the build, which runs third-party code, and only the one secret it needs.
+      - name: Secrets (Infisical)
+        uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
+        with:
+          method: oidc
+          identity-id: ${{ inputs.environment == 'production' && vars.INFISICAL_IDENTITY_ID_PRODUCTION || vars.INFISICAL_IDENTITY_ID_STAGING }}
+          project-id: ${{ env.INFISICAL_PROJECT_ID }}
+          env-slug: ${{ inputs.environment == 'production' && 'prod' || 'staging' }}
+          secret-path: /terraform
+          secret-name: TF_VAR_cloudflare_api_token
+
+      - name: Cloudflare credentials
+        env:
+          ENVIRONMENT: ${{ inputs.environment }}
+        run: |
+          set -euo pipefail
+          : "${TF_VAR_cloudflare_api_token:?TF_VAR_cloudflare_api_token is missing from Infisical /terraform}"
+          ACC="$(sed -n 's/^cloudflare_account_id *= *"\(.*\)"/\1/p' "terraform/env/$ENVIRONMENT.tfvars")"
+          echo "::add-mask::$ACC"
+          {
+            echo "CLOUDFLARE_ACCOUNT_ID=$ACC"
+            echo "CLOUDFLARE_API_TOKEN=$TF_VAR_cloudflare_api_token"
+          } >> "$GITHUB_ENV"
+
+      - name: Media bucket
+        env:
+          ZONE: ${{ inputs.environment == 'production' && 'namthuan.co' || 'namthuan.org' }}
+        run: |
+          set -euo pipefail
+          wr() { pnpm --filter @namthuanvn/site exec wrangler "$@"; }
+          wr r2 bucket info website-media >/dev/null 2>&1 || wr r2 bucket create website-media
+          DOMAINS="$(wr r2 bucket domain list website-media)"
+          if ! grep -qF "media.$ZONE" <<< "$DOMAINS"; then
+            ZONE_ID="$(curl -fsS --retry 3 "https://api.cloudflare.com/client/v4/zones?name=$ZONE" \
+              -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" | jq -er '.result[0].id')"
+            wr r2 bucket domain add website-media --domain "media.$ZONE" --zone-id "$ZONE_ID" --min-tls 1.2 --force
+          fi
+
+      # The adapter's command, never plain `wrangler deploy`: only it copies the prerendered
+      # pages into the assets.
+      - name: Deploy
+        env:
+          ENVIRONMENT: ${{ inputs.environment }}
+        run: pnpm --filter @namthuanvn/site exec opennextjs-cloudflare deploy --env "$ENVIRONMENT"
+
+      # A new custom domain needs minutes for its certificate.
+      - name: The site answers
+        env:
+          URL: ${{ inputs.environment == 'production' && 'https://webv2.namthuan.co/en' || 'https://webv2.namthuan.org/en' }}
+        run: curl -fsS --retry 20 --retry-delay 15 --retry-all-errors -o /dev/null "$URL"
