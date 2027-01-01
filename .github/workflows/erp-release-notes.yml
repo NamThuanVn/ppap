@@ -14,7 +14,7 @@ name: ERP · Release notes
 # `RELEASE_NOTES_CLIENT_*` secret pair it gets. Ships as `staging`; the
 # heartbeat entry flips to `production` only after staging sign-off (Decision 7).
 #
-# LIGHT bootstrap, same reasoning as erp-agent-qualifying.yml: the script is pure
+# LIGHT bootstrap, same reasoning as erp-agent-plan-order.yml: the script is pure
 # Node built-ins (no package.json deps — see its own imports), so there is no
 # `pnpm install` here, just the PAT pool, a full-history checkout (`git log`
 # needs it) and the Claude CLI the script shells out to for the skill call.
@@ -174,13 +174,13 @@ jobs:
           "$HOME/.local/bin/claude" --version
 
       # Same precedence every other Claude workflow uses (issue #4751):
-      # explicit > the stored AGENT_DRIVERS setting for this kind > the kind's
+      # explicit > the stored AGENT_MODELS setting for this kind > the kind's
       # built-in default (sonnet). No dispatch-time override here — this job
       # has no `model` input, unlike the agent-session workflows — so it's
       # always stored-setting-or-default.
       - name: Resolve model
         env:
-          AGENT_DRIVERS: ${{ vars.AGENT_DRIVERS }}
+          AGENT_MODELS: ${{ vars.AGENT_MODELS }}
         run: |
           set -euo pipefail
           MODEL=$(scripts/ci/ppap/resolve-model.sh release-notes)

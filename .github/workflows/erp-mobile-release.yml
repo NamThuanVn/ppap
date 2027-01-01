@@ -1,6 +1,6 @@
 name: ERP · Mobile · Release to the stores
 
-# The native apps' production run, on ppap: race control's "Production build" / "Store
+# The native apps' production run, on ppap: Worklog's "Production build" / "Store
 # release" (super_admin + a typed PRODUCTION) or "Run workflow" here. Never on a schedule.
 # `mode` picks the half: build, release, or build-and-release (both in one run).
 #
@@ -91,7 +91,7 @@ on:
         required: true
         default: ''
       triggered_by:
-        description: 'Actor handle for the run title (the cockpit passes the signed-in user)'
+        description: 'Actor handle for the run title (the Worklog page passes the signed-in user)'
         required: false
         default: ''
 

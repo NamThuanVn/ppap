@@ -478,7 +478,7 @@ jobs:
           exit 0
 
       # The checkout below names a pinned sha, so the log would not say which PR this shard
-      # tested. The CI-noise sweep (scripts/ci/noise-police.mjs parsePrNumber) reads that
+      # tested. The CI-noise sweep (scripts/ci/noise-scan.mjs parsePrNumber) reads that
       # off this line, and ranks a failed test by the distinct PRs it failed on.
       - name: Name the PR under test
         env:
@@ -855,7 +855,7 @@ jobs:
           exit 0
 
       # The checkout below names a pinned sha, so the log would not say which PR this shard
-      # tested. The CI-noise sweep (scripts/ci/noise-police.mjs parsePrNumber) reads that
+      # tested. The CI-noise sweep (scripts/ci/noise-scan.mjs parsePrNumber) reads that
       # off this line, and ranks a failed test by the distinct PRs it failed on.
       - name: Name the PR under test
         env:

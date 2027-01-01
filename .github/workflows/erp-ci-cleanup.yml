@@ -1,12 +1,12 @@
-name: ERP · Police · Timeouts + CI noise
+name: ERP · CI cleanup · Timeouts + CI noise
 
 # Two daily hunts that share a schedule and nothing else. Each takes one thing
 # the per-PR gates can only refuse to make WORSE, re-derives it from the ground
 # truth, and drives the stock down.
 #
-#   patrol-timeouts — the inline `{ timeout: N }` stock in the e2e suite, read
+#   cleanup-timeouts — the inline `{ timeout: N }` stock in the e2e suite, read
 #                   from the TREE. Codemod + PR.
-#   patrol-noise    — the "green but not clean" residue (flaky · dup-testid ·
+#   scan-noise    — the "green but not clean" residue (flaky · dup-testid ·
 #                   hydration · i18n · font · 404 · biome · vitest stderr), read
 #                   from the FLEET'S LOGS over a multi-day window. Auto-fix for
 #                   the one mechanically-fixable class, ranked report for the
@@ -43,7 +43,7 @@ name: ERP · Police · Timeouts + CI noise
 # It shares BOTH its scanner and its codemod with the per-turn gate
 # (scripts/gate/shape/no-timeouts.sh, scripts/dev/strip-timeouts.mjs) rather
 # than reimplementing either — a second copy would drift, and the drift would
-# show up as the hunter cheerfully reporting nothing to do.
+# show up as the cleanup job cheerfully reporting nothing to do.
 #
 # Filename is deliberately NOT erp-ci-*.yml → the sync mirrors it to
 # NamThuanVn/ppap only, never to the CI fleet's 20-job budget
@@ -52,7 +52,7 @@ name: ERP · Police · Timeouts + CI noise
 on:
   # No `schedule:`. The daily clock moved OUT of GitHub — it delayed the schedule
   # EVENT at its own scheduler and dropped ticks it could not place.
-  # erp-race-clock.yml now dispatches this workflow inside a fixed nightly SLOT,
+  # erp-scheduler.yml now dispatches this workflow inside a fixed nightly SLOT,
   # driven by a Cloudflare cron on the ERP's service-utilities worker.
   #
   # The intent: run in the middle of the Vietnam night, when the fleet is idle
@@ -60,16 +60,16 @@ on:
   # (18:30–23:00 UTC). This USED to be an age floor ("dispatch once the
   # previous run is 24h old"), which reads a run that DIED as a run that
   # happened AND drifts the slot to wherever anything — a manual dispatch, this
-  # workflow's own recall below, the ambulance — last started a run, with
+  # workflow's own recall below, the repair run — last started a run, with
   # nothing ever pulling it back to the night (issue #4360: the sweep drifted
   # into the Vietnam afternoon). The slot fixes that: only a run started at or
   # after 18:30 UTC counts as tonight's sweep, so a daytime run never moves it,
   # and the window closes for good at 23:00 UTC rather than waiting a further
-  # day. See `scripts/ci/race-clock-due.mjs`'s `slotDueDecision`.
+  # day. See `scripts/ci/schedule-due.mjs`'s `slotDueDecision`.
   #
   # NOTE FOR ANYONE EDITING `dry_run` BELOW: under `schedule` its value was NULL
   # (falsy → `--apply`). Under `workflow_dispatch` GitHub substitutes the
-  # DECLARED DEFAULT, which is `true`. erp-race-clock.yml therefore passes
+  # DECLARED DEFAULT, which is `true`. erp-scheduler.yml therefore passes
   # `-f dry_run=false` explicitly; changing the default here without changing
   # that would silently turn the daily hunt into a no-op.
   workflow_dispatch:
@@ -95,17 +95,17 @@ on:
         type: boolean
         default: false
       round:
-        description: 'Handoff round. A session that spends its budget with its PR still open re-calls the hunter to carry on, and each re-call increments this. Bounded by MAX_ROUNDS in the recall step so a PR that cannot be finished stops asking.'
+        description: 'Handoff round. A session that spends its budget with its PR still open re-calls the cleanup job to carry on, and each re-call increments this. Bounded by MAX_ROUNDS in the recall step so a PR that cannot be finished stops asking.'
         type: string
         default: '1'
       model:
-        description: 'Optional --model override for the fixer session. Empty = the stored AGENT_DRIVERS setting (default opus).'
+        description: 'Optional --model override for the fixer session. Empty = the stored AGENT_MODELS setting (default opus).'
         required: false
         default: ''
         type: string
-      # Set by erp-race-clock.yml when it places the hunter on a CI-fleet repo
-      # (`"repo": "@fleet"` in erp-race-calendar.json), and carried forward
-      # by the hunter's own recall / re-entry. Sealed, so showing it in the run
+      # Set by erp-scheduler.yml when it places the cleanup job on a CI-fleet repo
+      # (`"repo": "@fleet"` in erp-schedule.json), and carried forward
+      # by the cleanup job's own recall / re-entry. Sealed, so showing it in the run
       # UI publishes nothing — scripts/agent/run/secret-bundle.mjs.
       bundle:
         description: 'Internal: the sealed secrets bundle (scripts/agent/run/secret-bundle.mjs). Leave empty.'
@@ -122,16 +122,16 @@ permissions:
   contents: read
 
 # FORK_REPO — the shared agent fork the kill job's session pushes through, the
-# same variable every agent lane reads, and shared on purpose so a hunter branch
+# same variable every agent lane reads, and shared on purpose so a cleanup job branch
 # cannot collide with a lane's — is NOT declared here any more. This workflow
 # runs on the control repo OR a CI-fleet repo (the heartbeat places it), and a
-# fleet repo has no variables, so every job takes it from its "Load hunter
+# fleet repo has no variables, so every job takes it from its "Load cleanup job
 # config" step instead. It must not be re-added at workflow level: a workflow
 # `env:` key outranks $GITHUB_ENV and would blank it on the fleet. Unset still
 # means the session has nowhere to push, which the kill job refuses loudly.
 
 concurrency:
-  group: police
+  group: ci-cleanup
   cancel-in-progress: false
 
 env:
@@ -143,8 +143,8 @@ env:
   CI_CACHE_SECRET: ${{ secrets.CI_CACHE_SECRET }}
 
 jobs:
-  patrol-timeouts:
-    name: Patrol timeouts
+  cleanup-timeouts:
+    name: Clean up timeouts
     runs-on: ubuntu-latest
     # Generous but finite. The work is a checkout, an install and an AST pass
     # over ~450 files; anything approaching this cap means something hung, and a
@@ -254,8 +254,8 @@ jobs:
       # Settings + secrets from the CONTROL repo, wherever this job runs: the
       # sealed bundle the heartbeat forwarded on a fleet repo, this repo's own
       # vars on the control repo. Same step as the agent lane's — see its
-      # comment in erp-agent-car.yml and scripts/agent/run/secret-bundle.mjs.
-      - name: Load hunter config
+      # comment in erp-agent-solve.yml and scripts/agent/run/secret-bundle.mjs.
+      - name: Load cleanup job config
         env:
           PAT_TOKEN_POOL: ${{ secrets.PAT_TOKEN_POOL }}
           BUNDLE: ${{ inputs.bundle || '' }}
@@ -267,7 +267,7 @@ jobs:
       # that the codemod's judgement holds on real specs, so opening tomorrow's
       # batch before today's has landed would compound an unverified change —
       # and a red suite could then no longer be attributed to one batch.
-      - name: Skip while a hunter PR is still open
+      - name: Skip while a cleanup job PR is still open
         id: guard
         run: |
           set -uo pipefail
@@ -281,7 +281,7 @@ jobs:
                      --jq '[.[] | select(.headRefName | startswith("chore/strip-timeouts"))] | length')
           fi
           if [ "${OPEN:-0}" -gt 0 ]; then
-            echo "::notice::a timeout-police PR is still open — skipping today's batch"
+            echo "::notice::a timeout-cleanup PR is still open — skipping today's batch"
             echo 'skip=true' >> "$GITHUB_OUTPUT"
           else
             echo 'skip=false' >> "$GITHUB_OUTPUT"
@@ -299,11 +299,11 @@ jobs:
         # invocation (an operator checking, a harness running it with no args)
         # cannot rewrite 35 spec files as a side effect. On the schedule trigger
         # `inputs.dry_run` is null, so the daily run takes the --apply branch.
-        run: bash scripts/ci/timeout-police.sh ${{ inputs.dry_run && '--dry-run' || '--apply' }}
+        run: bash scripts/ci/timeout-cleanup.sh ${{ inputs.dry_run && '--dry-run' || '--apply' }}
 
       # The gate must agree before the PR is opened. If the codemod and the
       # baseline disagree here, the PR would land red on its own repo-gates job —
-      # better to fail the hunter and leave main untouched.
+      # better to fail the cleanup job and leave main untouched.
       - name: Verify the ratchet agrees
         if: steps.guard.outputs.skip == 'false' && steps.hunt.outputs.found == 'true'
         run: bash scripts/gate/shape/no-timeouts.sh
@@ -320,7 +320,7 @@ jobs:
           # Pushed straight into upstream, so under agent/ — the only prefix the
           # merged-head delete and the sweeps take from upstream (ppap-github-app.md).
           BRANCH="agent/chore/strip-timeouts-$(date -u +%Y%m%d)"
-          git config user.name  'timeout-police'
+          git config user.name  'timeout-cleanup'
           git config user.email 'noreply@github.com'
           git checkout -b "$BRANCH"
           git add -A
@@ -336,14 +336,14 @@ jobs:
           and any call that inherits no global at all (waitForEvent) — those are
           judgement calls, not boilerplate. $REMAINING removable site(s) remain.
 
-          Generated by .github/ppap/workflows/erp-police.yml (patrol-timeouts).
+          Generated by .github/ppap/workflows/erp-ci-cleanup.yml (cleanup-timeouts).
           The full e2e suite on this PR is the evidence that the batch is safe.
           EOF
           git push "https://x-access-token:${RESOLVED_PAT}@github.com/NamThuanVn/erp-namthuan.git" "$BRANCH"
           gh pr create --repo NamThuanVn/erp-namthuan \
             --base main --head "$BRANCH" \
             --title "chore(e2e): drop $REMOVED redundant timeouts ($SCOPE)" \
-            --body "Automated batch from the timeout hunter. $REMOVED override(s) across $FILES file(s); $REMAINING removable site(s) remain.
+            --body "Automated batch from the timeout cleanup job. $REMOVED override(s) across $FILES file(s); $REMAINING removable site(s) remain.
 
           Every removal is a value at or below the global that backs its call shape (\`expect.timeout\` 15s, \`expect.toPass.timeout\` 30s, \`use.actionTimeout\` 15s, \`use.navigationTimeout\` 15s), so no wait gets shorter. Values above their global, \`test.setTimeout\`, and calls inheriting no global are deliberately untouched — see [\`remove-test-waits\`](.claude/skills/remove-test-waits/SKILL.md).
 
@@ -373,11 +373,11 @@ jobs:
   #
   # Never fails the workflow. Its product is a report and an issue; a red daily
   # job that nobody can act on is itself noise.
-  patrol-noise:
-    name: Patrol CI noise
+  scan-noise:
+    name: Scan CI noise
     runs-on: ubuntu-latest
     outputs:
-      # What the `kill` job below acts on, and what `patrol-fresh` acts on when
+      # What the `kill` job below acts on, and what `scan-fresh` acts on when
       # both are empty. Kept as job outputs rather than an artifact because
       # they gate a job's `if:`, which is evaluated before any step runs.
       sites: ${{ steps.batch.outputs.count }}
@@ -387,7 +387,7 @@ jobs:
       held: ${{ steps.held.outputs.blocked }}
       open_pr: ${{ steps.guard.outputs.open_pr }}
       open_branch: ${{ steps.guard.outputs.open_branch }}
-      # The hunters the `kill` matrix runs tonight, in parallel: web, ios, android —
+      # The cleanup jobs the `kill` matrix runs tonight, in parallel: web, ios, android —
       # each only when its platform has work. Built by "Plan the kill matrix".
       kill_matrix: ${{ steps.matrix.outputs.kill_matrix }}
     # ~1.5k REST calls for a 7-day window over the 16-repo fleet (two run
@@ -398,7 +398,7 @@ jobs:
     # uncapped hang bills six hours to say nothing.
     timeout-minutes: 45
     steps:
-      # Same inlined PAT pool as patrol-timeouts above, and for the same reason:
+      # Same inlined PAT pool as cleanup-timeouts above, and for the same reason:
       # the private-repo checkout needs a token, so the pool cannot live behind
       # it in a composite action. scripts/ci/ppap/pat-pool.sh is the canonical
       # copy — keep all three in step.
@@ -503,8 +503,8 @@ jobs:
       # Settings + secrets from the CONTROL repo, wherever this job runs: the
       # sealed bundle the heartbeat forwarded on a fleet repo, this repo's own
       # vars on the control repo. Same step as the agent lane's — see its
-      # comment in erp-agent-car.yml and scripts/agent/run/secret-bundle.mjs.
-      - name: Load hunter config
+      # comment in erp-agent-solve.yml and scripts/agent/run/secret-bundle.mjs.
+      - name: Load cleanup job config
         env:
           PAT_TOKEN_POOL: ${{ secrets.PAT_TOKEN_POOL }}
           BUNDLE: ${{ inputs.bundle || '' }}
@@ -520,8 +520,8 @@ jobs:
       # failure raises a second fingerprint and burns another of only three
       # repair attempts on the same root cause.
       #
-      # Only the hunter stops. This reads AGENT_BLACK_FLAG; the lanes gate on
-      # AGENT_RED_FLAG and never see it.
+      # Only the cleanup job stops. This reads CI_CLEANUP_HOLD; the lanes gate on
+      # AGENT_LOOP_HOLD and never see it.
       - name: Stand down while the harness is being repaired
         id: held
         env:
@@ -529,7 +529,7 @@ jobs:
         run: |
           # shellcheck source=/dev/null — written by "Load lane config"
           if [ -n "${LANE_SECRETS:-}" ]; then . "$LANE_SECRETS"; fi
-          node scripts/agent/board/recover/black-flag.mjs check
+          node scripts/agent/board/recover/cleanup-hold.mjs check
 
       - name: Scan the fleet's CI logs
         id: scan
@@ -553,7 +553,7 @@ jobs:
           # 400: a 5-day window over this fleet already offers ~720 job logs, so
           # 400 would silently describe half the window. The script says when it
           # truncates, but a scheduled sweep should not need to.
-          PPAP_CI_REPOS="$REPOS" node scripts/ci/noise-police.mjs scan \
+          PPAP_CI_REPOS="$REPOS" node scripts/ci/noise-scan.mjs scan \
             --days "$DAYS" \
             --max-logs 1200 \
             --json noise/ci-noise-fleet.json \
@@ -585,7 +585,7 @@ jobs:
                     --run-url "$RUN_URL" --days "$DAYS") || BATCH=''
           if [ -z "$BATCH" ]; then
             # NOT zero. A planner that crashed has not told us the window is
-            # clean, and reporting zero here would send patrol-fresh off to
+            # clean, and reporting zero here would send scan-fresh off to
             # sample main on the strength of a failure.
             echo "::warning::noise-fix planner failed — this sweep kills nothing"
             echo "count=unknown" >> "$GITHUB_OUTPUT"
@@ -601,7 +601,7 @@ jobs:
             echo "::notice::killing $COUNT site(s): $KEYS"
           fi
 
-      # The native hunters' batches, from the same report: each platform's failed
+      # The native cleanup' batches, from the same report: each platform's failed
       # tests, ambient-only, capped, worst first — the web rule, per platform
       # (scripts/ci/noise-fix.mjs --platform). Their briefs ride in the same artifact.
       - name: Pick the native fix batches
@@ -621,7 +621,7 @@ jobs:
                       --brief "noise/fix-brief-$P.md" \
                       --run-url "$RUN_URL" --days "$DAYS") || BATCH=''
             if [ -z "$BATCH" ]; then
-              echo "::warning::noise-fix planner failed for $P — its hunter kills nothing tonight"
+              echo "::warning::noise-fix planner failed for $P — its cleanup job kills nothing tonight"
               echo "${P}_count=unknown" >> "$GITHUB_OUTPUT"
               continue
             fi
@@ -640,12 +640,12 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
 
-      # Never stack two batches, same rule as patrol-timeouts: the PR's own
+      # Never stack two batches, same rule as cleanup-timeouts: the PR's own
       # five-run fan-out is the only evidence the batch was safe, so opening
       # tomorrow's before today's has landed makes a red run unattributable —
       # and the second PR would be cut from a main that still carries the
       # first one's flake, so its fan-out would fail on work already done.
-      # An already-open hunter PR is ADOPTED, not waited on.
+      # An already-open cleanup job PR is ADOPTED, not waited on.
       #
       # This used to hold: one open `chore/ci-noise*` PR and every later sweep
       # skipped the kill entirely, for ever, until a human closed it. A bad
@@ -654,11 +654,11 @@ jobs:
       # purely to unblock the next run, which is the shape of a mechanism that
       # parks itself.
       #
-      # Only the NEWEST is adopted. Two open hunter PRs should be impossible
+      # Only the NEWEST is adopted. Two open cleanup job PRs should be impossible
       # (this is what stops a second being opened), but if it ever happens,
       # picking one deterministically beats guessing, and the older one is
       # named in the log so a human can see it.
-      - name: Adopt an open hunter PR, if there is one
+      - name: Adopt an open cleanup job PR, if there is one
         id: guard
         if: ${{ always() }}
         env:
@@ -673,23 +673,23 @@ jobs:
           N=$(printf '%s' "$OPEN" | jq 'length' 2>/dev/null || echo 0)
           if [ "${N:-0}" -eq 0 ]; then
             echo 'open_pr=' >> "$GITHUB_OUTPUT"
-            echo "no hunter PR open — this run starts a fresh batch"
+            echo "no cleanup job PR open — this run starts a fresh batch"
             exit 0
           fi
           PR=$(printf '%s' "$OPEN" | jq -r '.[0].number')
           BR=$(printf '%s' "$OPEN" | jq -r '.[0].headRefName')
           echo "open_pr=$PR" >> "$GITHUB_OUTPUT"
           echo "open_branch=$BR" >> "$GITHUB_OUTPUT"
-          echo "::notice::adopting the open hunter PR #$PR ($BR) — finishing it instead of opening a second"
+          echo "::notice::adopting the open cleanup job PR #$PR ($BR) — finishing it instead of opening a second"
           if [ "$N" -gt 1 ]; then
-            echo "::warning::$N hunter PRs are open, which should not happen. Adopting the most recently updated (#$PR); the rest want a human: $(printf '%s' "$OPEN" | jq -r '.[1:][].number' | tr '\n' ' ')"
+            echo "::warning::$N cleanup job PRs are open, which should not happen. Adopting the most recently updated (#$PR); the rest want a human: $(printf '%s' "$OPEN" | jq -r '.[1:][].number' | tr '\n' ' ')"
           fi
           exit 0
 
-      # The native hunters adopt their own open PR the same way: one per platform,
+      # The native cleanup jobs adopt their own open PR the same way: one per platform,
       # on `chore/ci-noise-<platform>-*` (still `chore/ci-noise*`, so the dispatcher
-      # samples it three ways like the web hunter's).
-      - name: Adopt the open native hunter PRs
+      # samples it three ways like the web cleanup job's).
+      - name: Adopt the open native cleanup job PRs
         id: native_guard
         if: ${{ always() }}
         env:
@@ -705,12 +705,12 @@ jobs:
             BR=$(printf '%s' "$OPEN" | jq -r '.[0].headRefName // ""' 2>/dev/null || echo '')
             echo "${P}_open_pr=$PR" >> "$GITHUB_OUTPUT"
             echo "${P}_open_branch=$BR" >> "$GITHUB_OUTPUT"
-            [ -z "$PR" ] || echo "::notice::$P: adopting the open hunter PR #$PR ($BR)"
+            [ -z "$PR" ] || echo "::notice::$P: adopting the open cleanup job PR #$PR ($BR)"
           done
           exit 0
 
-      # ONE scan, then the hunters in parallel: an entry per platform that has work
-      # (scripts/ci/police-matrix.mjs holds the rule, where it is tested).
+      # ONE scan, then the cleanup jobs in parallel: an entry per platform that has work
+      # (scripts/ci/cleanup-matrix.mjs holds the rule, where it is tested).
       - name: Plan the kill matrix
         id: matrix
         if: ${{ always() }}
@@ -729,8 +729,8 @@ jobs:
           MACOS_PAUSED: ${{ vars.MACOS_PAUSED }}
         run: |
           set -uo pipefail
-          M=$(node scripts/ci/police-matrix.mjs) || M='[]'
-          # MACOS_PAUSED (repo variable, 'true' = paused): GitHub is not handing out xcode-27 runners — no iOS hunter until it does.
+          M=$(node scripts/ci/cleanup-matrix.mjs) || M='[]'
+          # MACOS_PAUSED (repo variable, 'true' = paused): GitHub is not handing out xcode-27 runners — no iOS cleanup job until it does.
           [ "${MACOS_PAUSED:-}" = true ] && M=$(jq -c 'map(select(.platform != "ios"))' <<<"$M")
           echo "kill_matrix=$M" >> "$GITHUB_OUTPUT"
           echo "▶ kill matrix: $M"
@@ -754,14 +754,14 @@ jobs:
           set -uo pipefail
           REPO=NamThuanVn/erp-namthuan
           # Found BY LABEL, not by title. `ci-noise` is unique to this issue, so
-          # someone renaming the title cannot make the hunter open a second one
+          # someone renaming the title cannot make the cleanup job open a second one
           # every morning — which is what a title search would do silently.
           NUM=$(gh api "repos/$REPO/issues?state=open&labels=ci-noise&per_page=100" \
                   --jq '.[0].number // empty' 2>/dev/null || true)
 
           if [ "$FOUND" != true ]; then
             if [ -n "$NUM" ]; then
-              jq -n --arg b "✅ Fleet sweep clean across $RUNS run(s) — no flaky, no report-only tags, no biome warnings, no vitest stderr. Closing; the hunter reopens this the day noise comes back. ([sweep]($RUN_URL))" \
+              jq -n --arg b "✅ Fleet sweep clean across $RUNS run(s) — no flaky, no report-only tags, no biome warnings, no vitest stderr. Closing; the cleanup job reopens this the day noise comes back. ([sweep]($RUN_URL))" \
                 '{body: $b}' | gh api -X POST "repos/$REPO/issues/$NUM/comments" --input - >/dev/null
               jq -n '{state: "closed", state_reason: "completed"}' \
                 | gh api -X PATCH "repos/$REPO/issues/$NUM" --input - >/dev/null
@@ -775,12 +775,12 @@ jobs:
           {
             cat noise/ci-noise-fleet.md
             printf '\n---\n\n'
-            printf 'Refreshed daily by [`erp-police.yml` · patrol-noise](%s). ' "$RUN_URL"
+            printf 'Refreshed daily by [`erp-ci-cleanup.yml` · scan-noise](%s). ' "$RUN_URL"
             printf 'Ranked by DISTINCT PRs first, then runs: a row on six PRs is ambient and will meet '
             printf 'everyone, while the same count inside one PR is that branch problem and there is '
             printf 'nothing to fix on `main` (a one-PR row prints as `#3061`, not `1`). '
             printf 'How to read and act on this: '
-            printf '[ppap-hunters](https://github.com/NamThuanVn/erp-namthuan/blob/main/docs/engineering/platform/ppap-hunters.md). '
+            printf '[ppap-ci-cleanup](https://github.com/NamThuanVn/erp-namthuan/blob/main/docs/engineering/platform/ppap-ci-cleanup.md). '
             printf 'Per-category fix guidance: '
             printf '[hydration double-mount race](https://github.com/NamThuanVn/erp-namthuan/blob/main/docs/engineering/runbooks/hydration-double-mount-race.md) '
             printf 'for `dup`/`hyd`, '
@@ -809,9 +809,9 @@ jobs:
 
   # ── THE KILL ──────────────────────────────────────────────────────────────
   #
-  # Everything in patrol-noise HUNTS: it pools the fleet's logs, ranks what it
+  # Everything in scan-noise HUNTS: it pools the fleet's logs, ranks what it
   # finds, and picks the sites worth fixing. For its first weeks that is where
-  # the hunter stopped — a nightly report, one sticky issue, and only biome
+  # the cleanup job stopped — a nightly report, one sticky issue, and only biome
   # warnings ever actually repaired, because `biome check --write` was the one
   # provable mechanical fix. Every other finding waited for a human to read the
   # inventory and volunteer, which measurably did not happen: sites sat there
@@ -847,7 +847,7 @@ jobs:
   # (see `Hold the kill…` above) until a human has looked.
   kill:
     name: Kill the noise (${{ matrix.platform }})
-    needs: patrol-noise
+    needs: scan-noise
     # Three conditions, and the middle one is the one that is easy to get
     # wrong: `sites` is the string `unknown` when the planner crashed, which
     # is neither a count nor zero and must not be read as "go".
@@ -855,22 +855,22 @@ jobs:
     # `smoke` runs it regardless of what the sweep found: the point is to
     # exercise the WIRING, and a night with nothing to kill is exactly when a
     # broken step would otherwise go unnoticed until the next real batch.
-    # The patrol decides which hunters run tonight (its `kill_matrix` output):
-    # `web` under the original rule — a smoke run, an open hunter PR to adopt, an
+    # The scan decides which cleanup jobs run tonight (its `kill_matrix` output):
+    # `web` under the original rule — a smoke run, an open cleanup job PR to adopt, an
     # ambient site, or a biome file — and `ios` / `android` when their platform has
-    # an ambient failed test or an open hunter PR. A job-level `if:` cannot read the
+    # an ambient failed test or an open cleanup job PR. A job-level `if:` cannot read the
     # matrix, so it only asks whether there is any entry at all. `sites` is the
-    # string `unknown` when a planner crashed, and the patrol leaves that platform out.
+    # string `unknown` when a planner crashed, and the scan leaves that platform out.
     if: >-
       ${{ !inputs.dry_run
-          && needs.patrol-noise.outputs.held != 'true'
-          && needs.patrol-noise.outputs.kill_matrix != ''
-          && needs.patrol-noise.outputs.kill_matrix != '[]' }}
+          && needs.scan-noise.outputs.held != 'true'
+          && needs.scan-noise.outputs.kill_matrix != ''
+          && needs.scan-noise.outputs.kill_matrix != '[]' }}
     strategy:
-      # One platform's hunter failing must not cancel another's session.
+      # One platform's cleanup job failing must not cancel another's session.
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.patrol-noise.outputs.kill_matrix) }}
+        include: ${{ fromJSON(needs.scan-noise.outputs.kill_matrix) }}
     # ubuntu-latest for web and Android (KVM, so the emulator boots), xcode-27 for iOS.
     runs-on: ${{ matrix.runner }}
     # A fixer session plus five watched CI runs. The session is bounded by the
@@ -970,8 +970,8 @@ jobs:
       # Settings + secrets from the CONTROL repo, wherever this job runs: the
       # sealed bundle the heartbeat forwarded on a fleet repo, this repo's own
       # vars on the control repo. Same step as the agent lane's — see its
-      # comment in erp-agent-car.yml and scripts/agent/run/secret-bundle.mjs.
-      - name: Load hunter config
+      # comment in erp-agent-solve.yml and scripts/agent/run/secret-bundle.mjs.
+      - name: Load cleanup job config
         env:
           PAT_TOKEN_POOL: ${{ secrets.PAT_TOKEN_POOL }}
           BUNDLE: ${{ inputs.bundle || '' }}
@@ -999,7 +999,7 @@ jobs:
       #
       # Adopting checks out the PR's own branch, which replaces the working
       # tree with THAT branch's copy of the repo — including this very script.
-      # A hunter PR is cut from whatever `main` was when it opened, so its copy
+      # A cleanup job PR is cut from whatever `main` was when it opened, so its copy
       # can predate the continue mode entirely: run 35703945588 failed with
       # "--report is required and must parse" because it was executing #3885's
       # month-old noise-fix.mjs, not main's. The brief is written here, while
@@ -1008,7 +1008,7 @@ jobs:
       #
       # Adopting an open PR? The sweep's batch is not what this run is for —
       # finishing #N is. Overwriting the brief keeps that decision with the
-      # guard rather than teaching patrol-noise about it.
+      # guard rather than teaching scan-noise about it.
       - name: Write the continue brief when adopting a PR
         if: ${{ matrix.open_pr != '' }}
         env:
@@ -1063,7 +1063,7 @@ jobs:
           # sampled five ways. `smoke/` is outside every one of those rules.
           #
           if [ "${SMOKE:-}" = "true" ]; then
-            BRANCH="smoke/hunter-${GITHUB_RUN_ID}"
+            BRANCH="smoke/cleanup-${GITHUB_RUN_ID}"
           else
             BRANCH="${OPEN_BRANCH:-${{ matrix.branch_prefix }}-$(date -u +%Y%m%d-%H%M)}"
           fi
@@ -1130,7 +1130,7 @@ jobs:
 
       - uses: ./.github/actions/install
 
-      # ── Native toolchains (a native hunter only): the same tools erp-agent-car.yml
+      # ── Native toolchains (a native cleanup job only): the same tools erp-agent-solve.yml
       # gives a platform lane, so the session can run scripts/dev/mobile/ui-journey.sh,
       # which boots the local stack (and the emulator) for the classes it fixes.
       - name: Install the iOS toolchain
@@ -1144,7 +1144,7 @@ jobs:
 
       # Launches Gradle only; the daemon's own JDK comes from
       # gradle/gradle-daemon-jvm.properties, provisioned by the toolchain resolver.
-      - name: Set up Java (Android hunter)
+      - name: Set up Java (Android cleanup job)
         if: ${{ matrix.platform == 'android' }}
         uses: actions/setup-java@v5
         with:
@@ -1153,15 +1153,15 @@ jobs:
 
       # The emulator needs hardware acceleration, which the runner only grants
       # once /dev/kvm is opened to the runner user.
-      - name: Enable KVM (Android hunter)
+      - name: Enable KVM (Android cleanup job)
         if: ${{ matrix.platform == 'android' }}
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      # Biome IS the codemod — the hunter never reimplements a fixer, exactly
-      # as patrol-timeouts borrows strip-timeouts.mjs from the gate. Scoped to
+      # Biome IS the codemod — the cleanup job never reimplements a fixer, exactly
+      # as cleanup-timeouts borrows strip-timeouts.mjs from the gate. Scoped to
       # the files the scan named rather than the whole tree, so every hunk is
       # attributable to a finding.
       # Left in the tree for the session to ship along with its own fixes —
@@ -1203,19 +1203,19 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           "$HOME/.local/bin/claude" --version
 
-      # Explicit `model` input > the stored AGENT_DRIVERS setting > opus
+      # Explicit `model` input > the stored AGENT_MODELS setting > opus
       # (issue #4751). Same resolver + precedence every other Claude workflow
-      # uses (erp-agent-car.yml, erp-agent-ambulance.yml); hunter had
+      # uses (erp-agent-solve.yml, erp-agent-repair.yml); cleanup job had
       # no model plumbing at all before this. Mirrors the fixer's own `if:` —
       # resolving a model nobody is going to spend is wasted work.
       - name: Resolve model
         if: ${{ inputs.smoke || matrix.open_pr != '' || matrix.sites != '0' }}
         env:
           EXPLICIT: ${{ inputs.model }}
-          # AGENT_DRIVERS is in the job env from "Load hunter config".
+          # AGENT_MODELS is in the job env from "Load cleanup job config".
         run: |
           set -euo pipefail
-          MODEL=$(scripts/ci/ppap/resolve-model.sh police)
+          MODEL=$(scripts/ci/ppap/resolve-model.sh ci-cleanup)
           echo "CLAUDE_MODEL=$MODEL" >> "$GITHUB_ENV"
 
       # The flakes themselves. A codemod cannot do this — which of two
@@ -1254,7 +1254,7 @@ jobs:
           # env faults lived, and it costs a second instead of a session.
           AGENT_SMOKE: ${{ inputs.smoke && '1' || '' }}
         run: |
-          # On a fleet repo the Claude pool came forwarded (see "Load hunter config").
+          # On a fleet repo the Claude pool came forwarded (see "Load cleanup job config").
           # shellcheck source=/dev/null
           if [ -n "${LANE_SECRETS:-}" ]; then . "$LANE_SECRETS"; fi
           exec bash scripts/agent/run/claude.sh
@@ -1266,7 +1266,7 @@ jobs:
       - name: Say plainly whether the fixer survived
         if: ${{ always() && steps.fixer.outcome == 'failure' }}
         run: |
-          echo "::warning::the fixer session exited non-zero — shipping only whatever it left in the tree, which may be nothing. Its transcript is in the police-fixer-session artifact."
+          echo "::warning::the fixer session exited non-zero — shipping only whatever it left in the tree, which may be nothing. Its transcript is in the cleanup-fixer-session artifact."
           exit 0
 
       - name: Upload the fixer session
@@ -1274,7 +1274,7 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
-          name: police-fixer-session-${{ matrix.platform }}
+          name: cleanup-fixer-session-${{ matrix.platform }}
           path: ${{ runner.temp }}/agent-*.json*
           retention-days: 14
           if-no-files-found: ignore
@@ -1303,7 +1303,7 @@ jobs:
       # the sweep holds, so nothing else gets fixed either.
       #
       # So it calls itself. A session that ends with its PR open and unmerged
-      # re-dispatches the hunter, which adopts that PR and carries on. Each
+      # re-dispatches the cleanup job, which adopts that PR and carries on. Each
       # recall increments `round`.
       #
       # BOUNDED, because this is a workflow that re-triggers itself on the
@@ -1335,13 +1335,13 @@ jobs:
           GH_TOKEN: ${{ env.RESOLVED_PAT }}
         run: |
           set -uo pipefail
-          printf '\n<!-- hunter smoke %s -->\n' "$GITHUB_RUN_ID" >> docs/engineering/platform/ppap-hunters.md
+          printf '\n<!-- cleanup job smoke %s -->\n' "$GITHUB_RUN_ID" >> docs/engineering/platform/ppap-ci-cleanup.md
           git add -A
           if git diff --cached --quiet; then
             echo "::error::smoke staged nothing — 'git add -A' is not seeing the change, which a real fix would hit too"
             exit 1
           fi
-          if ! git commit -q -m "chore(ci): hunter smoke run ${GITHUB_RUN_ID}"; then
+          if ! git commit -q -m "chore(ci): cleanup job smoke run ${GITHUB_RUN_ID}"; then
             echo "::error::smoke could not commit — the pre-commit gate rejected a one-line docs change, so it would reject a real fix too. Read the gate output above."
             exit 1
           fi
@@ -1371,26 +1371,26 @@ jobs:
             || echo "· smoke: ${BRANCH} was never pushed, nothing to delete"
           exit 0
 
-      # ── CALL AN AMBULANCE WHEN THE HARNESS BREAKS ─────────────────────────
+      # ── CALL A REPAIR RUN WHEN THE HARNESS BREAKS ─────────────────────────
       #
       # The agent lanes have repaired their own harness for months: a lane
-      # dies, a hold is raised, the ambulance runs /repair-harness, and the fix
+      # dies, a hold is raised, the repair runs /repair-harness, and the fix
       # merges. Three of those landed in scripts/agent/run/claude.sh in two
-      # days — the very file this job runs on. The hunter was the one consumer
+      # days — the very file this job runs on. The cleanup job was the one consumer
       # outside that loop, and it showed: nineteen harness fixes in two days,
       # every one diagnosed by a human.
       #
       # SCOPED, so a flaky-test fixer crashing cannot stop BA work. The hold
-      # goes in this job's own AGENT_BLACK_FLAG variable and travels to the
-      # ambulance in the dispatch payload; AGENT_RED_FLAG — the one the lanes
-      # gate on — is never touched. Same trick tow-in-or-revert.mjs already
+      # goes in this job's own CI_CLEANUP_HOLD variable and travels to the
+      # repair run in the dispatch payload; AGENT_LOOP_HOLD — the one the lanes
+      # gate on — is never touched. Same trick salvage-or-revert.mjs already
       # uses for an item-scoped hold.
       #
       # Only a HARNESS fault qualifies. A handoff (budget spent, PR open) exits
       # 0 as `handed-off` and is a success; a session that shipped a PR but
       # could not finish is the work being hard. Treating either as a fault
       # would burn one of only three repair attempts on nothing.
-      - name: Call an ambulance if the harness broke
+      - name: Call a repair run if the harness broke
         if: ${{ always() && !inputs.dry_run && !inputs.smoke }}
         continue-on-error: true
         env:
@@ -1404,7 +1404,7 @@ jobs:
           FAILED_STEP: ${{ steps.fixer.outcome == 'failure' && 'Fix the flaky sites and ship the PR' || '' }}
         run: |
           set -uo pipefail
-          # shellcheck source=/dev/null — written by "Load hunter config"
+          # shellcheck source=/dev/null — written by "Load cleanup job config"
           if [ -n "${LANE_SECRETS:-}" ]; then . "$LANE_SECRETS"; fi
           # The exit reason claude.sh recorded, when it got that far. Absent
           # means it never started — which is itself a harness fault.
@@ -1424,7 +1424,7 @@ jobs:
             [ -n "$COUNT" ] || echo "::warning::could not look up the PR for ${BRANCH} — reading it as not opened"
             [ "${COUNT:-0}" -gt 0 ] && PR_OPENED=true
           fi
-          node scripts/agent/board/recover/black-flag.mjs raise \
+          node scripts/agent/board/recover/cleanup-hold.mjs raise \
             --step "${FAILED_STEP:-Fix the flaky sites and ship the PR}" \
             --job-conclusion "${JOB_STATUS}" \
             --fixer-outcome "${FIXER_OUTCOME:-}" \
@@ -1434,7 +1434,7 @@ jobs:
             --error "$(printf '%s' "${REASON:-}" | head -c 200)"
           exit 0
 
-      - name: Recall the hunter to finish an open PR
+      - name: Recall the cleanup job to finish an open PR
         if: ${{ always() && !inputs.dry_run && !inputs.smoke }}
         continue-on-error: true
         env:
@@ -1471,11 +1471,11 @@ jobs:
             B=$(node scripts/agent/run/secret-bundle.mjs build) || B=''
             if [ -n "$B" ]; then FWD=(-f bundle="$B" -f controller_repo="${AGENT_CONTROL_REPO:-}"); fi
           fi
-          if gh workflow run erp-police.yml -R "${GITHUB_REPOSITORY}" \
+          if gh workflow run erp-ci-cleanup.yml -R "${GITHUB_REPOSITORY}" \
                -f dry_run=false -f days="$DAYS" -f fresh_hunt=false -f round="$NEXT" "${FWD[@]}"; then
-            echo "::notice::recalled the hunter (round $NEXT of $MAX_ROUNDS) to adopt PR #$1 and carry on"
+            echo "::notice::recalled the cleanup job (round $NEXT of $MAX_ROUNDS) to adopt PR #$1 and carry on"
           else
-            echo "::warning::could not recall the hunter — PR #$1 stays open and tonight's sweep will adopt it"
+            echo "::warning::could not recall the cleanup job — PR #$1 stays open and tonight's sweep will adopt it"
           fi
           exit 0
 
@@ -1566,7 +1566,7 @@ jobs:
           PR=$(gh api "repos/NamThuanVn/erp-namthuan/pulls?state=all&head=${FORK_OWNER}:${BRANCH}&per_page=5" \
                  --jq '.[0] | "\(.number) \(.state) \(.merged_at // "-")"' 2>/dev/null || true)
           if [ -z "$PR" ] || [ "$PR" = "null" ]; then
-            echo "::warning::the session opened no pull request for $BRANCH — nothing shipped. Its transcript is in the police-fixer-session artifact; the sites stay in the sweep and the next run will pick them up again."
+            echo "::warning::the session opened no pull request for $BRANCH — nothing shipped. Its transcript is in the cleanup-fixer-session artifact; the sites stay in the sweep and the next run will pick them up again."
             exit 0
           fi
           set -- $PR
@@ -1601,7 +1601,7 @@ jobs:
   # runs in five ppap repos do not cancel each other — an hour of wall-clock
   # collapses to one run's worth.
   #
-  # It does NOT file anything itself. It re-enters the hunter with `days=1`,
+  # It does NOT file anything itself. It re-enters the cleanup job with `days=1`,
   # and that second pass pools the runs it just created along with the last
   # day's real traffic, then files and dispatches through exactly the one code
   # path above. A second copy of the filing logic here is how the two would
@@ -1610,11 +1610,11 @@ jobs:
   # TERMINATION, because this is a workflow that re-triggers itself: the
   # re-entry passes `fresh_hunt=false`, and this job's `if:` requires it true.
   # One extra pass, never two, whatever the second pass finds.
-  patrol-fresh:
-    name: Patrol fresh noise on main
-    needs: patrol-noise
+  scan-fresh:
+    name: Scan fresh noise on main
+    needs: scan-noise
     # The gate is "the sweep found nothing to kill AND nothing is already in
-    # flight": no ambient site, no biome warning, and no open hunter PR. That
+    # flight": no ambient site, no biome warning, and no open cleanup job PR. That
     # last one matters — a run that is finishing an existing PR has plenty to
     # do, and sampling the trunk on top of it would spend five more runs of
     # fleet on a question nobody asked. `''` (the step never ran) and `unknown` (the planner
@@ -1622,10 +1622,10 @@ jobs:
     # a clean one, and sampling the trunk on the strength of a crash would
     # spend five CI runs to learn what we already failed to read.
     if: >-
-      ${{ needs.patrol-noise.outputs.held != 'true'
-          && needs.patrol-noise.outputs.sites == '0'
-          && needs.patrol-noise.outputs.fixable == ''
-          && needs.patrol-noise.outputs.open_pr == ''
+      ${{ needs.scan-noise.outputs.held != 'true'
+          && needs.scan-noise.outputs.sites == '0'
+          && needs.scan-noise.outputs.fixable == ''
+          && needs.scan-noise.outputs.open_pr == ''
           && inputs.fresh_hunt && !inputs.dry_run }}
     runs-on: ubuntu-latest
     # Five sampling runs, in WAVES of what the fleet can carry (prove-clean.mjs),
@@ -1727,8 +1727,8 @@ jobs:
       # Settings + secrets from the CONTROL repo, wherever this job runs: the
       # sealed bundle the heartbeat forwarded on a fleet repo, this repo's own
       # vars on the control repo. Same step as the agent lane's — see its
-      # comment in erp-agent-car.yml and scripts/agent/run/secret-bundle.mjs.
-      - name: Load hunter config
+      # comment in erp-agent-solve.yml and scripts/agent/run/secret-bundle.mjs.
+      - name: Load cleanup job config
         env:
           PAT_TOKEN_POOL: ${{ secrets.PAT_TOKEN_POOL }}
           BUNDLE: ${{ inputs.bundle || '' }}
@@ -1757,7 +1757,7 @@ jobs:
       # specifically — a site needs a second sighting to qualify, and
       # truncation drops exactly those. The runs we just made are minutes old,
       # so one day is all this pass needs.
-      - name: Re-enter the hunter over the evidence it just made
+      - name: Re-enter the cleanup job over the evidence it just made
         if: ${{ always() }}
         continue-on-error: true
         env:
@@ -1774,11 +1774,11 @@ jobs:
             B=$(node scripts/agent/run/secret-bundle.mjs build) || B=''
             if [ -n "$B" ]; then FWD=(-f bundle="$B" -f controller_repo="${AGENT_CONTROL_REPO:-}"); fi
           fi
-          if gh workflow run erp-police.yml -R "${GITHUB_REPOSITORY}" \
+          if gh workflow run erp-ci-cleanup.yml -R "${GITHUB_REPOSITORY}" \
                -f dry_run=false -f days=1 -f fresh_hunt=false "${FWD[@]}"; then
-            echo "✓ re-entered the hunter over a 1-day window (fresh_hunt=false — this cannot chain again)"
+            echo "✓ re-entered the cleanup job over a 1-day window (fresh_hunt=false — this cannot chain again)"
           else
-            echo "::warning::could not re-enter the hunter — the sampling runs are in the fleet's logs and tonight's sweep will pool them anyway, a day later than intended"
+            echo "::warning::could not re-enter the cleanup job — the sampling runs are in the fleet's logs and tonight's sweep will pool them anyway, a day later than intended"
           fi
           exit 0
 

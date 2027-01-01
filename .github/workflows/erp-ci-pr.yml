@@ -318,7 +318,7 @@ jobs:
       # What closes that hole now is the staging deploy gate: every staging batch
       # (STAGING_DEPLOY_BATCH merges, default 10) runs the FULL suite before it builds,
       # and a red gate dispatches erp-deploy-rescue.yml to fix it — the same loop a
-      # production deploy has. The daily full run on main and the police patrol stay.
+      # production deploy has. The daily full run on main and the CI cleanup scan stay.
       #
       # Only a PR run narrows: a manual run on main (no PR number) stays full.
       e2e_changed_only: ${{ (github.event.client_payload.pr_number || inputs.pr_number) && true || false }}

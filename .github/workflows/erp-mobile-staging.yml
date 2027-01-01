@@ -3,7 +3,7 @@ name: ERP · Mobile · Staging builds (TestFlight + Play internal)
 # The native apps' staging CD, run on ppap. The fleet hub (apis/utilities,
 # services/staging-batch.ts MOBILE_BATCH) dispatches `mobile-staging` every
 # MOBILE_STAGING_BATCH merges that change a native build, or after
-# MOBILE_STAGING_MAX_WAIT_H hours; race control's "Build mobile staging" sends the
+# MOBILE_STAGING_MAX_WAIT_H hours; Worklog's "Build mobile staging" sends the
 # same dispatch; "Run workflow" here takes a commit and the platforms by hand.
 #
 # Only the platform(s) whose files changed since that platform's last successful

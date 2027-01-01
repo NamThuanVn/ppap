@@ -1,22 +1,22 @@
-name: ERP · Agent · ambulance
+name: ERP · Agent · repair
 
 # Repairs the AGENT HARNESS when the loop has held itself.
 #
-# The lanes are the fleet's workers; this is its ambulance. When a run dies
+# The lanes are the fleet's workers; this is its repair run. When a run dies
 # somewhere the ITEM cannot be blamed for — a codegraph cache restore, `pnpm
 # install`, `pnpm worktree:init`, the claim script, an executor — the fault is
 # shared and deterministic: every lane and every item would die at the same step.
 # Before this workflow existed the harness filed that as an item fault, released
-# the untouched item to Todo, and agent-pit-wall's `workflow_run: [completed]`
+# the untouched item to Todo, and agent-controller's `workflow_run: [completed]`
 # trigger re-probed on the very failure — so the fleet re-spun at bootstrap pace
-# until a human noticed and flipped AGENT_CAR_LIMIT=0.
+# until a human noticed and flipped AGENT_LANE_LIMIT=0.
 #
 # Now capture-failure.mjs writes a `harness-broken` hold, the controller stops
 # dispatching lanes, and dispatches ONE of these instead. Fix the problem before
 # continuing the loop.
 #
-# THE PIPELINE (mirrors erp-agent-car.yml's shape, one layer thinner):
-#   1. Materialise the hold  — AGENT_RED_FLAG (fleet hub) → $AGENT_STATE_DIR/hold.json,
+# THE PIPELINE (mirrors erp-agent-solve.yml's shape, one layer thinner):
+#   1. Materialise the hold  — AGENT_LOOP_HOLD (fleet hub) → $AGENT_STATE_DIR/hold.json,
 #      which is what /repair-harness reads. Refuses to run without one.
 #   2. /repair-harness       — reproduce the fault on this runner, fix the root
 #      cause, prove it by re-running, land it as a merged PR. The harness owns
@@ -28,9 +28,9 @@ name: ERP · Agent · ambulance
 #   3. parse-repair-verdict  — the machine contract: exactly one fenced
 #      `json repair-verdict` block; anything off degrades to STUCK, never a step
 #      failure. STUCK is the safe direction — it KEEPS the hold, so a garbled
-#      ambulance cannot hand a broken fleet its lanes back.
+#      repair run cannot hand a broken fleet its lanes back.
 #   4. execute-repair        — REPAIRED (API-verified merge) / TRANSIENT → clear
-#      the hold + re-dispatch agent-pit-wall. STUCK → record the diagnosis; the
+#      the hold + re-dispatch agent-controller. STUCK → record the diagnosis; the
 #      controller sends an escalated attempt, or parks at the cap.
 #
 # LIGHT BOOTSTRAP on purpose: checkout, node/pnpm, gh, Claude CLI. No Playwright,
@@ -40,26 +40,26 @@ name: ERP · Agent · ambulance
 # under diagnosis.
 #
 # ATTEMPT BUDGET is spent by the CONTROLLER at dispatch, not here (see
-# scripts/agent/board/pit-wall/gate.mjs claimRepairAttempt). An ambulance can die without a verdict —
+# scripts/agent/board/controller/gate.mjs claimRepairAttempt). A repair run can die without a verdict —
 # spot reclaim, timeout, exit 65 — and the controller is re-triggered on exactly
 # those completions plus every heartbeat tick, so counting at verdict time would
-# make the ambulance the new infinite loop. `attempt` in the payload only selects
+# make the repair run the new infinite loop. `attempt` in the payload only selects
 # how hard this one tries.
 #
 # Filename is deliberately NOT erp-ci-*.yml → the sync mirrors it to NamThuanVn/ppap
 # only, never to the CI fleet. NOTE the transcript artifact and logs are PUBLIC
 # (accepted trade-off — see docs/engineering/platform/ppap-agent-runs.md).
 
-# The scope is IN THE NAME, and load-bearing: gate.mjs's ambulanceInFlight()
-# reads it to tell a hunter repair from a fleet one, so that a hunter fault
+# The scope is IN THE NAME, and load-bearing: gate.mjs's repairInFlight()
+# reads it to tell a cleanup job repair from a fleet one, so that a cleanup job fault
 # cannot stop the loop dispatching a repair the BA lanes are waiting on. A run
-# with no scope is a fleet repair — which is every run before the hunter was
+# with no scope is a fleet repair — which is every run before the cleanup job was
 # wired in, and every lane repair since.
-run-name: "ERP · Agent · ambulance${{ github.event.client_payload.scope && format(' · {0}', github.event.client_payload.scope) || '' }}"
+run-name: "ERP · Agent · repair${{ github.event.client_payload.scope && format(' · {0}', github.event.client_payload.scope) || '' }}"
 
 on:
   repository_dispatch:
-    types: [agent-ambulance]
+    types: [agent-repair]
   workflow_dispatch:
     inputs:
       claude_version:
@@ -68,24 +68,24 @@ on:
         default: 'latest'
         type: string
       model:
-        description: 'Optional --model override. Empty = the stored AGENT_DRIVERS setting (default opus) on attempt 1, escalating to opus from attempt 2 when that setting is cheaper.'
+        description: 'Optional --model override. Empty = the stored AGENT_MODELS setting (default opus) on attempt 1, escalating to opus from attempt 2 when that setting is cheaper.'
         required: false
         default: ''
         type: string
 
 permissions: read-all
 
-# One ambulance at a time. cancel-in-progress stays false: an ambulance mid-fix
+# One repair run at a time. cancel-in-progress stays false: a repair run mid-fix
 # must never be killed halfway — it could leave a half-pushed branch and an
 # unspent verdict, and the controller would read that as "no repair happened".
 #
-# PER SCOPE. A lane repair and a hunter repair are independent subsystems, and
-# one group for both would make a hunter fault serialise — and therefore
+# PER SCOPE. A lane repair and a cleanup job repair are independent subsystems, and
+# one group for both would make a cleanup job fault serialise — and therefore
 # delay — a repair the whole BA fleet is waiting on. The scope also reaches
-# `ambulanceInFlight()` in the loop's gate, which must not see a hunter repair
+# `repairInFlight()` in the loop's gate, which must not see a cleanup job repair
 # and conclude the fleet already has one.
 concurrency:
-  group: agent-ambulance-${{ github.event.client_payload.scope || 'fleet' }}
+  group: agent-repair-${{ github.event.client_payload.scope || 'fleet' }}
   cancel-in-progress: false
 
 env:
@@ -225,12 +225,12 @@ jobs:
         env:
           # Two sources, in priority order. A payload hold is ITEM-scoped: one
           # cursed issue that failed the same way twice, dispatched by
-          # tow-in-or-revert. It travels in the payload rather than the loop
+          # salvage-or-revert. It travels in the payload rather than the loop
           # state on purpose — the fleet is healthy and must keep draining the
-          # backlog, so this repair must not be able to stop lanes. AGENT_RED_FLAG
+          # backlog, so this repair must not be able to stop lanes. AGENT_LOOP_HOLD
           # is the FLEET-scoped hold, where lanes really are stopped.
           PAYLOAD_HOLD: ${{ github.event.client_payload.hold }}
-          # The fleet-scoped hold is loop state on the fleet hub (scripts/agent/board/lib/flags.mjs).
+          # The fleet-scoped hold is loop state on the fleet hub (scripts/agent/board/lib/holds.mjs).
           ERP_HUB_ENV: ${{ vars.ERP_HUB_ENV }}
           ERP_HUB_CLIENT_ID_STAGING: ${{ secrets.ERP_HUB_CLIENT_ID_STAGING }}
           ERP_HUB_CLIENT_SECRET_STAGING: ${{ secrets.ERP_HUB_CLIENT_SECRET_STAGING }}
@@ -240,8 +240,8 @@ jobs:
           set -euo pipefail
           LOOP_HOLD=""
           if [ -z "${PAYLOAD_HOLD:-}" ]; then
-            LOOP_HOLD=$(node scripts/agent/run/hub-cli.mjs state AGENT_RED_FLAG) || {
-              echo "::error::could not read AGENT_RED_FLAG from the fleet hub — no hold to repair this run"
+            LOOP_HOLD=$(node scripts/agent/run/hub-cli.mjs state AGENT_LOOP_HOLD) || {
+              echo "::error::could not read AGENT_LOOP_HOLD from the fleet hub — no hold to repair this run"
               exit 1
             }
           fi
@@ -250,9 +250,9 @@ jobs:
             echo "· hold source: dispatch payload (item-scoped)"
           elif [ -n "${LOOP_HOLD:-}" ]; then
             printf '%s\n' "$LOOP_HOLD" | jq . > "${AGENT_STATE_DIR}/hold.json"
-            echo "· hold source: AGENT_RED_FLAG (fleet-scoped)"
+            echo "· hold source: AGENT_LOOP_HOLD (fleet-scoped)"
           else
-            echo "::error::no hold in the payload and AGENT_RED_FLAG is unset — there is no recorded failure to repair, and an ambulance with no fault to reproduce is exactly what this design exists to prevent."
+            echo "::error::no hold in the payload and AGENT_LOOP_HOLD is unset — there is no recorded failure to repair, and a repair run with no fault to reproduce is exactly what this design exists to prevent."
             exit 1
           fi
           FP=$(jq -r '.fingerprint // "unknown"' "${AGENT_STATE_DIR}/hold.json")
@@ -268,7 +268,7 @@ jobs:
             "${AGENT_STATE_DIR}/hold.json"
           SCOPE=$(jq -r '.scope // "fleet"' "${AGENT_STATE_DIR}/hold.json")
           # harness-broken is a repair at any scope. ci-unfixable is a repair only
-          # item-scoped, as execute-garage.mjs callAmbulance sends it; the session's
+          # item-scoped, as execute-parked.mjs callRepair sends it; the session's
           # procedure for it is .claude/commands/repair-harness.md. Timed holds
           # (pool-exhausted, upstream-unavailable) need a clock, not a repair.
           case "$REASON/$SCOPE" in
@@ -282,7 +282,7 @@ jobs:
           # can own the PR-CI wait on it (REPAIR_BRANCH → open_pr_for_claim,
           # for the turn that ends with no verdict at all; a turn that emitted
           # REPAIRED is waited out on the PR the verdict itself named).
-          REPAIR_BRANCH=fix/ambulance-${FP}-${GITHUB_RUN_ID}
+          REPAIR_BRANCH=fix/repair-${FP}-${GITHUB_RUN_ID}
           # Same-repo mode (FORK_REPO is upstream itself, ppap-github-app.md):
           # under agent/, the only prefix any sweep may delete from upstream.
           if [ "$(printf '%s' "$FORK_REPO" | tr '[:upper:]' '[:lower:]')" = 'namthuanvn/erp-namthuan' ]; then
@@ -292,7 +292,7 @@ jobs:
           echo "fingerprint=$FP" >> "$GITHUB_OUTPUT"
           echo "· repairing fingerprint $FP — died in \"$STEP\" (attempt ${ATTEMPT})"
 
-      # Explicit > the stored AGENT_DRIVERS setting (default opus) > escalate to
+      # Explicit > the stored AGENT_MODELS setting (default opus) > escalate to
       # opus from attempt 2 when that resolved model is cheaper — the same
       # approach already failed once, so the retry escalates the reasoning
       # tier rather than re-running an identical session. All of this lives in
@@ -302,10 +302,10 @@ jobs:
       - name: Resolve model
         env:
           EXPLICIT: ${{ github.event.client_payload.model || inputs.model || '' }}
-          AGENT_DRIVERS: ${{ vars.AGENT_DRIVERS }}
+          AGENT_MODELS: ${{ vars.AGENT_MODELS }}
         run: |
           set -euo pipefail
-          MODEL=$(scripts/ci/ppap/resolve-model.sh ambulance)
+          MODEL=$(scripts/ci/ppap/resolve-model.sh repair)
           echo "CLAUDE_MODEL=$MODEL" >> "$GITHUB_ENV"
 
       - name: Set up fork layout + identity
@@ -335,7 +335,7 @@ jobs:
           echo "RUN_STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
 
       # continue-on-error because the dependency install may BE the fault under
-      # diagnosis — and an ambulance that dies on the very step it was sent to
+      # diagnosis — and a repair run that dies on the very step it was sent to
       # investigate is useless. node + pnpm are set up by this action before it
       # installs, so a failed install still leaves the agent a working shell, and
       # it can install what it needs itself.
@@ -371,7 +371,7 @@ jobs:
       # ../../ci/parts.mjs through BASH_SOURCE, so they have to travel with it or
       # a frozen wrapper would call live helpers. cwd stays the checkout, so
       # everything the wrapper reads, writes or commits is unchanged.
-      - name: Run ambulance
+      - name: Run the repair session
         id: run
         env:
           REPAIR: '1'
@@ -392,7 +392,7 @@ jobs:
       # The repair PR on $REPAIR_BRANCH is armed by the session itself
       # (/repair-harness opens it with --label auto-merge) and waited on by the
       # wrapper. Any OTHER PR the session opened had nobody arming it — the
-      # same single-branch blind spot Police had (#6333). Same helper, same
+      # same single-branch blind spot CI cleanup had (#6333). Same helper, same
       # rule: only PRs this run opened, each labelled and given one evaluating
       # wave; never another run's PR, never a human's.
       - name: Arm the side PRs the session opened
@@ -413,7 +413,7 @@ jobs:
       # api.mjs's MERGE_LANDS_WITHIN_S (10 min), comfortably inside this job's
       # timeout-minutes. Deliberately NOT pinned here with an env override: a
       # copy of the number in this file would shadow the shared constant, so
-      # raising the measured ceiling would silently never reach the ambulance,
+      # raising the measured ceiling would silently never reach the repair run,
       # which is the same drift that left the solve path on 180s. Override
       # REPAIR_MERGE_WAIT_S only to debug one run.
       #
@@ -438,7 +438,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: ambulance-${{ steps.hold.outputs.fingerprint || 'unknown' }}-${{ github.run_id }}
+          name: repair-${{ steps.hold.outputs.fingerprint || 'unknown' }}-${{ github.run_id }}
           path: |
             ${{ env.AGENT_STATE_DIR }}/agent-transcript.jsonl
             ${{ env.AGENT_STATE_DIR }}/agent-result.json
@@ -470,7 +470,7 @@ jobs:
         run: |
           set -euo pipefail
           {
-            echo "### Agent · ambulance"
+            echo "### Agent · repair"
             echo
             printf -- '- fingerprint: `%s`\n' "$FINGERPRINT"
             printf -- '- attempt: %s\n' "$ATTEMPT"

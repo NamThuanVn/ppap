@@ -1688,7 +1688,7 @@ jobs:
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       # Which UI journeys each native job runs: scripts/ci/native/journeys.sh (empty = all of them).
-      # A run on main — the nightly `native-journeys` race-calendar job, or a manual one — is the
+      # A run on main — the nightly `native-journeys` schedule job, or a manual one — is the
       # full-coverage run: both platforms, every journey.
       - name: Plan native jobs
         id: plan

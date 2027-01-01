@@ -617,7 +617,7 @@ jobs:
       # and because the two steps below are gated on `present == 'true'`, every
       # shard also ran payload.mjs and uploaded a summary artifact holding
       # nothing. A detector that fires always says exactly as much as one that
-      # never fires — and this one is what /fix-ci and the noise hunter read to
+      # never fires — and this one is what /fix-ci and the noise cleanup job read to
       # decide whether a green run was actually clean.
       #
       # Both exclusions are BY NAME, so they hold wherever the reporter is

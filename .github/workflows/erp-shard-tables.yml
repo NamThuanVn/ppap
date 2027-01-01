@@ -11,7 +11,7 @@ name: ERP · Shard tables
 # open. It used to skip while its PR was open, and a PR whose CI went red then held the
 # e2e table for days (#13260, 2026-12-15 to 18) while the checks table was measured by hand.
 #
-# Dispatched once a day by the heartbeat (job `shard-tables` in erp-race-calendar.json).
+# Dispatched once a day by the heartbeat (job `shard-tables` in erp-schedule.json).
 # LIGHT bootstrap like erp-hot-files.yml: Node built-ins plus `gh`, so no `pnpm install`.
 #
 # Filename is deliberately NOT erp-ci-*.yml → the sync mirrors it to

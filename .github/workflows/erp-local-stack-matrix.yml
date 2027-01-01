@@ -83,8 +83,8 @@ on:
           - macos-latest
           - windows-latest
   # No `schedule:` (ppap workflows never carry one — ppap-secrets.md). The
-  # weekly Monday run is the `shakedown` job in the heartbeat's
-  # AGENT_RACE_CALENDAR, edited from the ERP's /settings/admin/race-control page.
+  # weekly Monday run is the `local-stack` job in the heartbeat's
+  # AGENT_SCHEDULE, edited from the ERP's `/worklog` page.
 
 permissions:
   contents: read

@@ -3,13 +3,13 @@ name: ERP · Hub webhook check
 # Daily drift check of the org webhooks that feed the fleet hub. `fleet-hub-setup.sh
 # webhooks <env> --check` compares each org's live hook (by URL) with the event
 # lists in that script, for both hubs; a forgotten `--apply` re-run once left the
-# staging batch counter at "0 / 10" (#6670). Drift fails the job (race watch `road:workflow`).
+# staging batch counter at "0 / 10" (#6670). Drift fails the job (Worklog alerting `road:workflow`).
 #
 # It also checks that every fleet repo holds every secret and variable it needs
 # (scripts/ci/ppap/fleet-settings.sh check): most of those fail silently when missing.
 #
-# Dispatched once a day by the heartbeat (job `scrutineering` in
-# erp-race-calendar.json), never per loop tick: the PAT pool is shared.
+# Dispatched once a day by the heartbeat (job `webhook-check` in
+# erp-schedule.json), never per loop tick: the PAT pool is shared.
 #
 # Token prerequisite: reading org hooks needs org-webhook read access, which the
 # fleet App does not hold yet (ppap-github-app.md § Permissions). Until an org owner

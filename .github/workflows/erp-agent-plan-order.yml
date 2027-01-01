@@ -1,4 +1,4 @@
-name: ERP · Qualifying
+name: ERP · Agent · plan order
 
 # Relationship-planning run for the agent loop: assesses ordering across all
 # open BA leaves and wires GitHub issue dependencies (blocked-by edges) BEFORE
@@ -7,9 +7,9 @@ name: ERP · Qualifying
 # half, running the shared /order-todo-queue skill headless (LOCAL wrapper ticks
 # invoke the same skill — keep them in lockstep).
 #
-# Dispatched by erp-agent-pit-wall.yml's rel-planning gate whenever any open leaf
+# Dispatched by erp-agent-controller.yml's rel-planning gate whenever any open leaf
 # lacks the `rel-planned` label; the controller defers lane dispatch until the
-# board is fully planned. On success this job ALWAYS re-dispatches agent-pit-wall
+# board is fully planned. On success this job ALWAYS re-dispatches agent-controller
 # (even when it found nothing to plan — a gate/plan race must not strand the
 # deferred lanes). On failure it never chains (standard failure-never-chains
 # invariant): the loop stalls safely until the next trigger instead of
@@ -18,7 +18,7 @@ name: ERP · Qualifying
 # Enforcement is deterministic, not transcript-trust: the "Verify plan
 # coverage" step re-runs the SAME unplanned-leaf query after the session and
 # fails the job while any leaf is still unplanned. That query is load-bearing
-# in three places (the gate in erp-agent-pit-wall.yml, the skill's sweep, the recount
+# in three places (the gate in erp-agent-controller.yml, the skill's sweep, the recount
 # here) — change all three together or the loop ping-pongs/stalls.
 #
 # LIGHT bootstrap on purpose: checkout + gh + Claude CLI only. No pnpm
@@ -29,11 +29,11 @@ name: ERP · Qualifying
 # NamThuanVn/ppap only, never to the CI fleet. Transcript artifact + logs are
 # PUBLIC (accepted trade-off — see docs/engineering/platform/ppap-agent-runs.md § Agent runs).
 
-run-name: 'ERP · Qualifying'
+run-name: 'ERP · Agent · plan order'
 
 on:
   repository_dispatch:
-    types: [agent-qualifying]
+    types: [agent-plan-order]
   workflow_dispatch:
     inputs:
       claude_version:
@@ -54,7 +54,7 @@ permissions: read-all
 # cancel-in-progress stays false: a planning session mid-edge-writing must
 # never be killed halfway.
 concurrency:
-  group: qualifying
+  group: plan-order
   cancel-in-progress: false
 
 env:
@@ -224,8 +224,8 @@ jobs:
           fi
           echo "✓ workspace on upstream main $(git rev-parse --short HEAD) · acting as @$LOGIN"
 
-      # The SAME sweep as erp-agent-pit-wall.yml's gate and the recount below —
-      # literally, now: all three call scripts/agent/board/pit-wall/unplanned.mjs,
+      # The SAME sweep as erp-agent-controller.yml's gate and the recount below —
+      # literally, now: all three call scripts/agent/board/controller/unplanned.mjs,
       # which owns the definition of "open leaf lacking rel-planned" and the
       # parent exclusion the three used to restate in copied jq. It retries and
       # reports `readable=false` rather than dying, because one 503 in a step
@@ -234,7 +234,7 @@ jobs:
         id: sweep
         env:
           GH_TOKEN: ${{ env.RESOLVED_PAT }}
-        run: node scripts/agent/board/pit-wall/unplanned.mjs
+        run: node scripts/agent/board/controller/unplanned.mjs
 
       - name: Planning gate
         id: plangate
@@ -264,17 +264,17 @@ jobs:
 
       # Dispatched by the heartbeat with no `model` at all (issue #4751), so
       # CLAUDE_MODEL above is empty unless resolved here — the stored
-      # AGENT_DRIVERS setting must be read INSIDE rel-plan, not only at the
-      # UI/dispatch layer. `vars.AGENT_DRIVERS` resolves directly from this
+      # AGENT_MODELS setting must be read INSIDE rel-plan, not only at the
+      # UI/dispatch layer. `vars.AGENT_MODELS` resolves directly from this
       # workflow's own repo, no API call needed.
       - name: Resolve model
         if: steps.plangate.outputs.proceed == 'true'
         env:
           EXPLICIT: ${{ env.CLAUDE_MODEL }}
-          AGENT_DRIVERS: ${{ vars.AGENT_DRIVERS }}
+          AGENT_MODELS: ${{ vars.AGENT_MODELS }}
         run: |
           set -euo pipefail
-          MODEL=$(scripts/ci/ppap/resolve-model.sh qualifying)
+          MODEL=$(scripts/ci/ppap/resolve-model.sh plan-order)
           echo "CLAUDE_MODEL=$MODEL" >> "$GITHUB_ENV"
 
       # REL_PLAN=1 → the wrapper runs `/order-todo-queue` (MCP stripped, token
@@ -294,7 +294,7 @@ jobs:
         run: bash scripts/agent/run/claude.sh
 
       # Deterministic enforcement: any leaf still unplanned → red job → no
-      # chain (loop stalls safely; the race watch reports it). Never label-backfill here —
+      # chain (loop stalls safely; Worklog alerting reports it). Never label-backfill here —
       # a rel-planned mark must mean a real assessment happened. SCOPE limits
       # the recount to the leaves the session was handed: one filed mid-session
       # is not the planner's failure (it held the fleet on 2026-10-09) — the
@@ -305,7 +305,7 @@ jobs:
         env:
           GH_TOKEN: ${{ env.RESOLVED_PAT }}
           SCOPE: ${{ steps.sweep.outputs.numbers }}
-        run: node scripts/agent/board/pit-wall/unplanned.mjs
+        run: node scripts/agent/board/controller/unplanned.mjs
 
       - name: Verify plan coverage
         if: steps.plangate.outputs.proceed == 'true'
@@ -324,7 +324,7 @@ jobs:
             exit 0
           fi
           if [ "$LEFT" -gt 0 ]; then
-            echo "::error::$LEFT leaf/leaves still unplanned after the session — failing (the loop will not chain; re-dispatch agent-qualifying after investigating)"
+            echo "::error::$LEFT leaf/leaves still unplanned after the session — failing (the loop will not chain; re-dispatch agent-plan-order after investigating)"
             exit 1
           fi
           echo "✓ coverage complete — every open leaf is rel-planned"
@@ -333,7 +333,7 @@ jobs:
       # rel-planning gate re-finds the same unplanned leaves on its next tick and
       # re-dispatches this workflow into the identical failure. Capturing it as a
       # `harness-broken` hold stops that — the gate is now behind the hold, and an
-      # ambulance is sent to fix whatever is breaking the planner.
+      # repair run is sent to fix whatever is breaking the planner.
       - name: Capture failure
         id: failure
         if: always()
@@ -353,7 +353,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: qualifying-transcript
+          name: plan-order-transcript
           path: |
             ${{ runner.temp }}/agent-state/agent-transcript.jsonl
             ${{ runner.temp }}/agent-state/agent-result.json
@@ -390,11 +390,11 @@ jobs:
         run: |
           set +e
           if gh api "repos/${GITHUB_REPOSITORY}/dispatches" \
-            -f event_type=agent-pit-wall \
+            -f event_type=agent-controller \
             -f client_payload[triggered_by]="${TRIGGERED_BY}"; then
-            echo "✓ chained agent-pit-wall (board fully rel-planned)"
+            echo "✓ chained agent-controller (board fully rel-planned)"
           else
-            echo "::warning::agent-pit-wall chain dispatch failed — restart via 'gh workflow run erp-agent-pit-wall.yml -R NamThuanVn/ppap' or the next BA-docs merge"
+            echo "::warning::agent-controller chain dispatch failed — restart via 'gh workflow run erp-agent-controller.yml -R NamThuanVn/ppap' or the next BA-docs merge"
           fi
           exit 0
 

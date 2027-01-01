@@ -29,8 +29,8 @@ name: ERP · Deploy · Rescue
 #
 # Filename is deliberately NOT erp-ci-*.yml → mirrored to NamThuanVn/ppap only.
 # See docs/engineering/platform/ppap.md § Deploy rescue.
-# The production title is read by the worklog cockpit (parseRescueTitle, packages/api-types) and
-# must not change; a staging rescue is named apart so the cockpit leaves it off the production road.
+# The production title is read by the worklog Worklog page (parseRescueTitle, packages/api-types) and
+# must not change; a staging rescue is named apart so the Worklog page leaves it off the production road.
 run-name: "ERP · ${{ inputs.environment == 'staging' && 'Staging rescue' || 'Deploy rescue' }} · ${{ inputs.tag }} · round ${{ inputs.round }}"
 
 on:
@@ -241,16 +241,16 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           "$HOME/.local/bin/claude" --version
 
-      # The ambulance's model rule: the stored setting, escalating to opus from
+      # The repair's model rule: the stored setting, escalating to opus from
       # round 2 — the same approach already failed once.
       - name: Resolve model
         if: steps.plan.outputs.rescue == 'true'
         env:
-          AGENT_DRIVERS: ${{ vars.AGENT_DRIVERS }}
+          AGENT_MODELS: ${{ vars.AGENT_MODELS }}
           ATTEMPT: ${{ inputs.round }}
         run: |
           set -euo pipefail
-          echo "CLAUDE_MODEL=$(scripts/ci/ppap/resolve-model.sh ambulance)" >> "$GITHUB_ENV"
+          echo "CLAUDE_MODEL=$(scripts/ci/ppap/resolve-model.sh repair)" >> "$GITHUB_ENV"
 
       # HUNT mode: run the brief, ship from $BRANCH, and let the harness wait the
       # PR's CI out. Two hours of CI wait, not hunt's one: a production gate's e2e

@@ -1,16 +1,16 @@
 {
   "jobs": [
     {
-      "id": "marshals",
-      "workflow": "erp-agent-marshals.yml",
+      "id": "pr-sweep",
+      "workflow": "erp-agent-pr-sweep.yml",
       "enabled": true,
       "mode": "interval",
       "everyMin": 15,
       "inputs": {}
     },
     {
-      "id": "police",
-      "workflow": "erp-police.yml",
+      "id": "ci-cleanup",
+      "workflow": "erp-ci-cleanup.yml",
       "repo": "@fleet",
       "enabled": true,
       "mode": "slot",
@@ -19,7 +19,7 @@
       "inputs": { "dry_run": "false" }
     },
     {
-      "id": "shakedown",
+      "id": "local-stack",
       "workflow": "erp-local-stack-matrix.yml",
       "enabled": true,
       "mode": "slot",
@@ -29,7 +29,7 @@
       "inputs": {}
     },
     {
-      "id": "workshop-sweep",
+      "id": "prune-branches",
       "workflow": "prune-stale-branches.yml",
       "repo": "@fork",
       "enabled": true,
@@ -58,7 +58,7 @@
       "inputs": { "dry_run": "false" }
     },
     {
-      "id": "collision-hotspots",
+      "id": "hot-files",
       "workflow": "erp-hot-files.yml",
       "enabled": true,
       "mode": "slot",
@@ -76,7 +76,7 @@
       "inputs": {}
     },
     {
-      "id": "scrutineering",
+      "id": "webhook-check",
       "workflow": "erp-hub-webhook-check.yml",
       "enabled": true,
       "mode": "slot",
@@ -95,10 +95,10 @@
     }
   ],
   "claudeWorkflows": [
-    { "workflow": "erp-agent-car.yml", "kind": "car" },
-    { "workflow": "erp-police.yml", "kind": "police" },
-    { "workflow": "erp-agent-ambulance.yml", "kind": "ambulance" },
-    { "workflow": "erp-agent-qualifying.yml", "kind": "qualifying" },
+    { "workflow": "erp-agent-solve.yml", "kind": "lane" },
+    { "workflow": "erp-ci-cleanup.yml", "kind": "ci-cleanup" },
+    { "workflow": "erp-agent-repair.yml", "kind": "repair" },
+    { "workflow": "erp-agent-plan-order.yml", "kind": "plan-order" },
     { "workflow": "erp-release-notes.yml", "kind": "release-notes" }
   ]
 }
